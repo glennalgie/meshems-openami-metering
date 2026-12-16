@@ -791,7 +791,9 @@ void mqtt_publish_json(const char* subtopic, const JsonDocument* payload) {
     }
 
 #ifdef ENABLE_DEBUG
-    Serial.printf("topic: %s, data: %s\n", topicBuf, data);
+    if (topic_debug) {
+        Serial.printf("topic: %s, data: %s\n", topicBuf, data);
+    }
 #endif
 }
 
@@ -818,7 +820,9 @@ void mqtt_publish_retained_value(const char* subtopic, const char* payload) {
     }
 
 #ifdef ENABLE_DEBUG
-    Serial.printf("topic: %s, data: %s\n", topicBuf, payload);
+    if (topic_debug) {
+        Serial.printf("topic: %s, data: %s\n", topicBuf, payload);
+    }
 #endif
 }
 
@@ -840,7 +844,9 @@ void mqtt_clear_retained_value(const char* subtopic) {
     }
 
 #ifdef ENABLE_DEBUG
-    Serial.printf("MQTT retained clear: topic: %s\n", topicBuf);
+    if (topic_debug) {
+        Serial.printf("MQTT retained clear: topic: %s\n", topicBuf);
+    }
 #endif
 }
 
@@ -871,7 +877,9 @@ void mqtt_publish_comma_sep_colon_delim(const char* subtopic, const char * data)
        Serial.println("MQTT publish: failed");
       }
 #ifdef ENABLE_DEBUG
-      Serial.printf("topic: %s, data: %s\n", topicBuf, mqtt_data);
+      if (topic_debug) {
+        Serial.printf("topic: %s, data: %s\n", topicBuf, mqtt_data);
+      }
 #endif
     } while (*data++ != 0);
 }
