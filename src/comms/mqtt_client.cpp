@@ -110,6 +110,7 @@ last_bandwidth_report_time  time in secs since last report
 #endif
 #ifdef METER_TYPE_ATM90E32
   #include <metering/meter_atm90e32.h>
+  #include <metering/atm90e32_calibration.h>  // atm90e32_active_board_count()
 #endif
 #include <metering/sunspec_model_213.h>            // TODO breaks up into base and harmonics separated subtopics for openami
 #include <metering/sunspec_model_213_base.h>       // stays true to Sunspec base 213 data model schema
@@ -520,7 +521,10 @@ void mqtt_publish_EMS_ENV(long timestamp) {
   jsonDoc["r0_current"] = (MODBUS_NUM_METERS > 0) ? readings[0].current : 0.0f;
 #ifdef METER_TYPE_ATM90E32
   jsonDoc["cs_ok_0"] = atm90e32_board_ok(0);
-  jsonDoc["cs_ok_1"] = (ATM90E32_NUM_BOARDS > 1) ? atm90e32_board_ok(1) : false;
+  // atm90e32_board_ok() already returns false for a board index >=
+  // atm90e32_active_board_count(), so no separate bounds check is needed
+  // here now that the board count is a runtime setting.
+  jsonDoc["cs_ok_1"] = atm90e32_board_ok(1);
 #else
   jsonDoc["cs_ok_0"] = false;
   jsonDoc["cs_ok_1"] = false;
@@ -529,10 +533,16 @@ void mqtt_publish_EMS_ENV(long timestamp) {
   jsonDoc["wifi"] = wifi_client_connected() ? "up" : "down";
   jsonDoc["wifi_up"] = wifi_client_connected();
   jsonDoc["wifi_ip"] = wifi_client_connected() ? get_wifi_ip() : "";
+  // The SSID actually associated to - may be WIFI_SSID_2/_3/_4 rather than
+  // the primary WIFI_SSID slot, since setup_wifi()'s scan-and-select step
+  // (src/comms/wifi.cpp) connects to whichever configured network has the
+  // strongest signal, not always the first-preference one.
+  jsonDoc["wifi_ssid"] = wifi_client_connected() ? get_wifi_ssid() : "";
 #else
   jsonDoc["wifi"] = "down";
   jsonDoc["wifi_up"] = false;
   jsonDoc["wifi_ip"] = "";
+  jsonDoc["wifi_ssid"] = "";
 #endif
   jsonDoc["ble"] = "down";
   jsonDoc["ble_up"] = false;
@@ -554,11 +564,28 @@ void mqtt_publish_CircuitSetup(long timestamp) {
   jsonDoc["meter_count"] = MODBUS_NUM_METERS;
 #ifdef METER_TYPE_ATM90E32
   jsonDoc["backend"] = "ATM90E32";
-  jsonDoc["boards"] = ATM90E32_NUM_BOARDS;
+  // Runtime-commissioned count (data/config.json's "active_boards"), not
+  // the ATM90E32_MAX_BOARDS hardware ceiling - see
+  // atm90e32_active_board_count()'s doc comment (atm90e32_calibration.h).
+  jsonDoc["boards"] = atm90e32_active_board_count();
   JsonArray boards = jsonDoc["board_ok"].to<JsonArray>();
-  for (int board = 0; board < ATM90E32_NUM_BOARDS; board++) {
+  for (int board = 0; board < atm90e32_active_board_count(); board++) {
     boards.add(atm90e32_board_ok(board));
   }
+  // Gain-write health, reset every boot (see meter_atm90e32.cpp's
+  // setup_atm90e32() and the counters' own doc comment there) - not a
+  // rolling lifetime total, so a 0 here only means "fine since the last
+  // reboot", not "never happened". gain_write_attempt_failures counts every
+  // individual failed write attempt (even ones a retry recovered from);
+  // gain_write_final_failures counts ICs that exhausted every retry and are
+  // actually running on the wrong voltage/current gain right now.
+  jsonDoc["gain_write_attempt_failures"] = atm90e32_stats_gain_write_attempt_failures();
+  jsonDoc["gain_write_final_failures"] = atm90e32_stats_gain_write_final_failures();
+  // Separate from the two above: a gain register reverting well AFTER a
+  // clean boot, caught by poll_atm90e32()'s periodic runtime check rather
+  // than anything in the one-time boot sequence. See meter_atm90e32.cpp's
+  // check_and_repair_runtime_gain() doc comment.
+  jsonDoc["gain_runtime_drift_repairs"] = atm90e32_stats_gain_runtime_drift_repairs();
 #else
   jsonDoc["backend"] = "Modbus";
   jsonDoc["boards"] = 0;
@@ -573,6 +600,51 @@ void mqtt_publish_CircuitSetup(long timestamp) {
   }
   mqtt_publish_json("subpanel_circuitsetup", &jsonDoc);
 }
+
+#ifdef METER_TYPE_ATM90E32
+// Per-IC ATM90E32 health, dedicated from subpanel_circuitsetup's
+// board-level board_ok[] because a "suspect metering IC/blade" (meter_atm90e32.cpp's
+// ic_suspect[] - an IC that failed 2 full rounds of 3 begin() attempts, at
+// boot or at runtime, see begin_with_gain_retry_rounds()'s doc comment) is a
+// different, more specific signal than "this board didn't respond at all."
+// Board 1 (0-indexed) IC2 on this deployment is the case this was built
+// for, 18 Dec 2026 - see project_atm90e32_cfgregaccen_bug.md.
+//
+// BACKLOG: fold this into a future dedicated alerts subtopic (dtmami/alerts
+// in the sibling DTM-EMS product, NESL-admin/dtm-ems branch dtm-ems-atm90E36,
+// include/energy/opendtm_model.h's OpenDTMAlertState/OpenDTMEventTiming) once
+// one exists here - a "suspect_hw" alert would carry the same ic_suspect[]
+// signal this topic already has, just wrapped in that struct's
+// active/occurrence_count/active_since_ms/recommendation shape instead of a
+// flat per-IC array, and able to notify once-on-transition rather than every
+// publish cycle. Not built now because this codebase has no alerts subtopic
+// yet to extend - this function is what that extension would read from.
+void mqtt_publish_ATM90E32Diagnostic(long timestamp) {
+  JsonDocument jsonDoc;
+  jsonDoc["timestamp"] = timestamp;
+  const int activeBoards = atm90e32_active_board_count();
+  jsonDoc["active_boards"] = activeBoards;
+  jsonDoc["suspect_count"] = atm90e32_suspect_count();
+  jsonDoc["gain_write_attempt_failures"] = atm90e32_stats_gain_write_attempt_failures();
+  jsonDoc["gain_write_final_failures"] = atm90e32_stats_gain_write_final_failures();
+  jsonDoc["gain_runtime_drift_repairs"] = atm90e32_stats_gain_runtime_drift_repairs();
+
+  JsonArray ics = jsonDoc["ics"].to<JsonArray>();
+  for (int board = 0; board < activeBoards; board++) {
+    for (int half = 0; half < 2; half++) {
+      const int icIndex = board * 2 + half;
+      JsonObject ic = ics.add<JsonObject>();
+      ic["board"] = board;
+      ic["ic"] = half + 1;  // 1=IC1, 2=IC2 - matches the ATM90E32_IC1/IC2 serial labels
+      ic["cs_gpio"] = atm90e32_ic_cs_pin(icIndex);
+      ic["ct_start"] = board * 6 + half * 3 + 1;
+      ic["ct_end"] = board * 6 + half * 3 + 3;
+      ic["suspect"] = atm90e32_ic_suspect(icIndex);
+    }
+  }
+  mqtt_publish_json("subpanel_atm90e32_diag", &jsonDoc);
+}
+#endif
 
 void mqtt_publish_SSR(long timestamp) {
   JsonDocument jsonDoc;
@@ -1179,6 +1251,15 @@ void loop_mqtt() {
       mqtt_publish_CircuitSetup(loop_timestamp);
       #ifdef ENABLE_DEBUG
       Serial.println("Published CircuitSetup meter mapping");
+      #endif
+      #ifdef METER_TYPE_ATM90E32
+      // Same cadence as the board-mapping publish above - both are
+      // "CircuitSetup/ATM90E32 commissioning health", just at different
+      // granularity (per-board vs. per-IC).
+      mqtt_publish_ATM90E32Diagnostic(loop_timestamp);
+      #ifdef ENABLE_DEBUG
+      Serial.println("Published ATM90E32 diagnostic report");
+      #endif
       #endif
       }
 

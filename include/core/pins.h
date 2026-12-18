@@ -206,10 +206,22 @@
     // does NOT match the ESP32 GPIO it is wired to.
     //
     // Board 1 = Phase A/1, Board 2 = Phase B/2, Board 3 = Phase C/3.
-    // Set ATM90E32_NUM_BOARDS (1-3) in platformio.ini; only the first
-    // ATM90E32_NUM_BOARDS pairs are referenced by the driver.
+    // All three pairs are always compiled in (see ATM90E32_MAX_BOARDS,
+    // meter_atm90e32.h); how many are actually commissioned/polled is a
+    // runtime setting (data/config.json's "atm90e32_calibration.active_boards" -
+    // see atm90e32_active_board_count(), atm90e32_calibration.h/.cpp), not a
+    // compile-time one.
     #define ATM90E32_IC1_CS      GPIO_NUM_15  // board 1 CT1-3  (cs.us "CS")
     #define ATM90E32_IC2_CS      GPIO_NUM_16  // board 1 CT4-6  (cs.us "CS2")
+    // Board 2 CS1/CS2 - briefly "corrected" 18 Dec 2026 to match EVPE's
+    // src/energy_meter.cpp array (CS1[1]=2, CS2[1]=47 for ESP32-S3), then
+    // REVERTED the same day after board 1 (index 1, this board, in the
+    // 0-indexed numbering the serial log uses) stopped responding entirely
+    // (SysStatus0=0xFFFF every poll) once that swap was flashed. Visual
+    // inspection of the physical CS jumpers on this specific unit confirmed
+    // the ORIGINAL mapping below was correct all along: CT1-3 jumpered to
+    // silkscreen "pin 0" (GPIO47), CT4-6 to silkscreen "pin 16" (GPIO2) -
+    // EVPE's array just doesn't apply to this deployment's physical wiring.
     #define ATM90E32_IC1_CS_1    GPIO_NUM_47  // board 2 CT1-3  (cs.us pin 0)
     #define ATM90E32_IC2_CS_1    GPIO_NUM_2   // board 2 CT4-6  (cs.us pin 16)
     #define ATM90E32_IC1_CS_2    GPIO_NUM_21  // board 3 CT1-3  (cs.us pin 15)
@@ -222,16 +234,18 @@
     // for OLED-DC, so ENABLE_OLED_DISPLAY and METER_TYPE_ATM90E32 no longer
     // collide on a single board.
     //
-    // CONFLICTS introduced only at ATM90E32_NUM_BOARDS = 3:
+    // CONFLICTS - permanent now that all 3 board pairs are always compiled in
+    // (main.cpp's spi_cs_init() deasserts all three unconditionally, so these
+    // pins are claimed whether or not that board is actually commissioned):
     //   GPIO21 (board 3 IC1) collides with MD0630_ALARM_FAULT_PIN above.
-    //           ENABLE_LEAKAGE_MD0630 + LEAKAGE_ALARM_SENSE cannot be used with
-    //           a 3-board stack without moving one of them. A compile-time
-    //           #error in meter_atm90e32.h enforces this.
+    //           ENABLE_LEAKAGE_MD0630 + LEAKAGE_ALARM_SENSE cannot be used
+    //           with METER_TYPE_ATM90E32 at all without moving one of them.
+    //           A compile-time #error in meter_atm90e32.h enforces this.
     //   GPIO19  (board 3 IC2) is USB D-. Native USB CDC is already unusable on
     //           this board (GPIO20 is I2C_SSR_SCL), and the console runs on
     //           UART0 (43/44), so this is safe here - but do not enable
-    //           ARDUINO_USB_CDC_ON_BOOT with a 3-board stack.
-    // At 2 boards, GPIO2 and GPIO47 are consumed; both were otherwise-free
-    // spares, so plan any new peripheral around that.
+    //           ARDUINO_USB_CDC_ON_BOOT.
+    //   GPIO2 and GPIO47 (board 2) are also always claimed now; both were
+    //           otherwise-free spares, so plan any new peripheral around that.
 #endif
 

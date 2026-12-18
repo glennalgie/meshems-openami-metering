@@ -5,12 +5,15 @@
 // Number of meter slots in readings[].
 // ATM90E32 provides 6 independent CT channels per board pair; all other
 // Modbus meters use 3 slots (one per physical unit).
-// Increase ATM90E32_NUM_BOARDS in platformio.ini for multi-board setups.
+// Always sized for the hardware ceiling (3 stacked boards = 18 channels,
+// ATM90E32_MAX_BOARDS in meter_atm90e32.h) - how many boards are actually
+// commissioned/polled is a runtime setting now (data/config.json's
+// "atm90e32_calibration.active_boards", see atm90e32_active_board_count()
+// in atm90e32_calibration.h/.cpp), not a compile-time one, so this array
+// must always have room for the max regardless of what's currently
+// commissioned.
 #if defined(METER_TYPE_ATM90E32)
-  #ifndef ATM90E32_NUM_BOARDS
-    #define ATM90E32_NUM_BOARDS 1
-  #endif
-  #define MODBUS_NUM_METERS (ATM90E32_NUM_BOARDS * 6)
+  #define MODBUS_NUM_METERS (3 * 6)
 #else
   #define MODBUS_NUM_METERS 3
 #endif

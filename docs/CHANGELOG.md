@@ -23,6 +23,9 @@
 
 ### Changed
 
+#### WiFi network name (`include/secrets_example.h`, `src/comms/wifi.cpp`)
+- Updated the configured SSID to `EMSLab1`; the gitignored local `include/secrets.h` override was updated to match.
+
 #### Per-meter current history (`include/core/data_model.h`, `src/core/data_model.cpp`, `src/hw/display.cpp`, `src/metering/modbus_master.cpp`)
 - `currentHistory` changed from a single `CurrentHistory` instance to `CurrentHistory[MODBUS_NUM_METERS]` — one circular buffer per meter; struct members now carry default initialisers so the array is zero-initialised without a separate definition
 - `addCurrentReading(float)` signature extended to `addCurrentReading(int meterIdx, float)` with bounds check; `src/core/data_model.cpp` updated accordingly

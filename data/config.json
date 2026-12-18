@@ -1,0 +1,17 @@
+{
+    "atm90e32_calibration": {
+        "comment": "Per-IC VT/CT type selection AND board commissioning for the CircuitSetup ATM90E32 stack (include/metering/atm90e32_calibration.h) - grouped together here since they're the same commissioning task. Flash this file with 'pio run -t uploadfs' (a normal firmware upload does NOT touch SPIFFS). An unrecognized voltage_transformer/current_transformer name, a missing/out-of-range active_boards, or this whole file being absent all fail OPEN: that setting falls back to its compile-time default (see meter_atm90e32.h's ATM90E32_UGAIN_ICx/ATM90E32_CURRENT_GAIN, or ATM90E32_MAX_BOARDS for active_boards), so deleting this file reverts to the pre-config.json behavior exactly.",
+        "active_boards": 3,
+        "active_boards_comment": "How many of the 3 stacked CircuitSetup boards to actually commission/poll, 1-3. Was the ATM90E32_NUM_BOARDS build flag in platformio.ini until 18 Dec 2026 - changing it no longer needs a rebuild/reflash, only this file + 'pio run -t uploadfs'. Out-of-range or missing falls back to 3 (the hardware ceiling) - safe either way, since main.cpp's spi_cs_init() always deasserts all three boards' CS lines regardless of this setting, and a board that genuinely isn't populated just shows up as 'no response' per-poll.",
+        "voltage_transformer_options": "jameco_157041_9v (prior default, 9VAC secondary), myrra_44122 (230V nameplate primary / 9VAC secondary), hahn_bvei382_1189 (selected 17 Dec 2026, bench-calibrated against a reference meter - ugain=13478, 120V L-N) - see ATM90E32_VT_CAL_TABLE in atm90e32_calibration.h for the full list and derivations",
+        "current_transformer_options": "sct006_20a, sct013_030_30a, sct013_050_50a, sct010_50a, sct010_80a (prior default), sct013_000_100a, sct013_100 (selected 17 Dec 2026, bench-calibrated against a reference ammeter - igain=24749), sct016_120a, sct024_200a_100ma, sct024_200a_50ma, opct24agl_250a, opct35agl_600a (see ATM90E32_CT_CAL_TABLE in atm90e32_calibration.h for ratings/derivations - the opct* rows are nameplate-ratio estimates, not yet bench-calibrated on this board)",
+        "ics": [
+            {"id": "board1_ic1", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},
+            {"id": "board1_ic2", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},
+            {"id": "board2_ic1", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},
+            {"id": "board2_ic2", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},
+            {"id": "board3_ic1", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},
+            {"id": "board3_ic2", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]}
+        ]
+    }
+}

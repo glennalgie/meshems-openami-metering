@@ -27,14 +27,32 @@
  *   -DATM90E32_VOLTAGE_GAIN=7305     (9 V Jameco 157041 — meter v1.3+)
  *   -DATM90E32_CURRENT_GAIN=27961    (100A/50mA SCT-013-000 CT)
  *
+ * PER-IC VT/CT TYPE SELECTION (atm90e32_calibration.h/.cpp): the build flags
+ * above are shared/fallback values. Each of the up to 6 ICs in a 3-board
+ * stack can instead independently select a named voltage-transformer (VT)
+ * and current-transformer (CT) model from ATM90E32_VT_CAL_TABLE /
+ * ATM90E32_CT_CAL_TABLE via data/config.json's "atm90e32_calibration.ics"
+ * array — no reflash needed to swap a CT/VT model, only `pio run -t
+ * uploadfs`. An IC with no config.json entry, or an entry naming an
+ * unrecognized transformer, falls back to this header's build flags exactly
+ * as before. This mechanism was ported from the sibling DTM-EMS product's
+ * ATM90E36 driver (NESL-admin/dtm-ems, branch dtm-ems-atm90E36,
+ * include/energy/epem.h's EPEM_VT_CAL_TABLE/EPEM_CT_CAL_TABLE) — two things
+ * from that source were deliberately NOT carried over: this chip has no
+ * neutral/CTN channel (no igainN, no CTN multiplier), and it has only ONE
+ * ugain register per IC rather than per-phase ugainA/B/C (see
+ * atm90e32_calibration.h for the full rationale).
+ *
  * Readings are stored in the shared readings[] array (data_model.h) with one
  * PowerData entry per channel:
  *   readings[0..2] = IC1 channels A/B/C  (CT1–CT3)
  *   readings[3..5] = IC2 channels A/B/C  (CT4–CT6)
  *
- * Additional boards (add-on pairs) would extend readings[6..11], etc., up to
- * ATM90E32_NUM_BOARDS * 6 channels.  Increase MODBUS_NUM_METERS in
- * data_model.h accordingly.
+ * Additional boards (add-on pairs) extend readings[6..11], etc., up to the
+ * hardware ceiling of ATM90E32_MAX_BOARDS * 6 = 18 channels - MODBUS_NUM_METERS
+ * (data_model.h) is always sized for that ceiling now, regardless of how many
+ * boards are actually commissioned (see atm90e32_active_board_count(),
+ * atm90e32_calibration.h).
  *
  * @note Requires the CircuitSetup ATM90E32 Arduino library:
  *       https://github.com/CircuitSetup/ATM90E32_Arduino_Library
@@ -48,33 +66,36 @@
 
 // --------------------------------------------------------------------------
 // Board count — one "board" = two ATM90E32 ICs = 6 CT channels.
-// Override in platformio.ini with -DATM90E32_NUM_BOARDS=N if using add-ons.
 // --------------------------------------------------------------------------
-#ifndef ATM90E32_NUM_BOARDS
-#define ATM90E32_NUM_BOARDS 3
-#endif
-
 // Hardware ceiling: pins.h carries exactly three board pairs' chip selects,
-// matching the EVPE 3-stack. The CS tables are always declared at this size so
-// the driver needs no #ifdef ladder; only the first ATM90E32_NUM_BOARDS entries
-// are ever touched.
+// matching the EVPE 3-stack. Every array below is always declared at this
+// size - how many boards are actually commissioned/polled is a RUNTIME
+// setting now (data/config.json's "atm90e32_calibration.active_boards",
+// see atm90e32_calibration.h/.cpp's atm90e32_active_board_count()), not a
+// compile-time one (ATM90E32_NUM_BOARDS, removed 18 Dec 2026 - it required a
+// rebuild to change the board count, which the move to config.json-driven
+// CT/VT selection was already removing the need for everywhere else).
 #define ATM90E32_MAX_BOARDS 3
 
-#if (ATM90E32_NUM_BOARDS < 1) || (ATM90E32_NUM_BOARDS > ATM90E32_MAX_BOARDS)
-#error "ATM90E32_NUM_BOARDS must be 1, 2 or 3 (see pins.h for the CS map)."
+// GPIO21 (board 3 IC1's chip select, see pins.h) is also
+// MD0630_ALARM_FAULT_PIN. This pin is now ALWAYS reserved for board 3
+// regardless of how many boards are actually commissioned at runtime (main.cpp's
+// spi_cs_init() deasserts all three boards' CS lines unconditionally, since a
+// board's commissioned/active status can no longer gate pin claims at
+// compile time) - so this conflict is permanent whenever both features are
+// compiled in, not just when "3 boards" was configured.
+#if defined(LEAKAGE_ALARM_SENSE)
+#error "METER_TYPE_ATM90E32 always reserves GPIO21 for board 3 IC1, which LEAKAGE_ALARM_SENSE uses for MD0630_ALARM_FAULT_PIN. Disable one, or remap MD0630_ALARM_FAULT_PIN in pins.h."
 #endif
 
-// Board 3 IC1 uses GPIO21, which is also MD0630_ALARM_FAULT_PIN. Catch the
-// clash at compile time rather than with two drivers fighting over the pin.
-#if (ATM90E32_NUM_BOARDS >= 3) && defined(LEAKAGE_ALARM_SENSE)
-#error "ATM90E32_NUM_BOARDS=3 needs GPIO21, which LEAKAGE_ALARM_SENSE uses for MD0630_ALARM_FAULT_PIN. Disable one, or remap MD0630_ALARM_FAULT_PIN in pins.h."
-#endif
+// Total CT channels across the hardware ceiling (always 18, not however many
+// are currently commissioned) - sizes readings[]/currentHistory[] (via
+// MODBUS_NUM_METERS, data_model.h) and this driver's own per-channel arrays.
+#define ATM90E32_NUM_CHANNELS (ATM90E32_MAX_BOARDS * 6)
 
-// Total CT channels across all boards.
-#define ATM90E32_NUM_CHANNELS (ATM90E32_NUM_BOARDS * 6)
-
-// Two ATM90E32 ICs per board; index into the per-IC calibration tables.
-#define ATM90E32_NUM_ICS (ATM90E32_NUM_BOARDS * 2)
+// Two ATM90E32 ICs per board; sizes this driver's per-IC arrays and the
+// calibration-table arrays in atm90e32_calibration.h/.cpp.
+#define ATM90E32_NUM_ICS (ATM90E32_MAX_BOARDS * 2)
 
 // --------------------------------------------------------------------------
 // Calibration defaults (see file header for override instructions)
@@ -110,6 +131,11 @@
 #ifndef ATM90E32_CURRENT_GAIN
 #define ATM90E32_CURRENT_GAIN 41660
 #endif
+// Like ATM90E32_UGAIN_ICx below, this is now the FALLBACK igainA/B/C used by
+// atm90e32_calibration.cpp when an IC has no (or an unrecognized)
+// current_transformer entry in data/config.json. See
+// ATM90E32_CT_CAL_TABLE in atm90e32_calibration.h for the named, per-IC
+// selectable equivalent of this list.
 
 // --------------------------------------------------------------------------
 // Per-IC voltage gain
@@ -119,6 +145,13 @@
 // ATM90E32_VOLTAGE_GAIN above is the fallback; override any individual IC to
 // calibrate a stack properly. Index order is IC1,IC2 of board 1, then board 2,
 // then board 3 -- i.e. the same order as readings[] groups channels.
+//
+// These six defines are now the FALLBACK values consumed by
+// atm90e32_calibration.cpp's atm90e32_load_calibration() when data/
+// config.json has no entry (or an unrecognized voltage_transformer name) for
+// that IC. If a config.json is present and names every IC, these defines are
+// never read at runtime - set them anyway, since they are also this driver's
+// behavior when no config.json/SPIFFS exists at all.
 //
 // Measured EVPE values (MYRRA 44122 230V 9VAC, 60 Hz), kept here as a worked
 // example of the spread you should expect between boards:
@@ -194,6 +227,37 @@ struct ATM90E32IcStatus {
     uint16_t meter1;  // EMMState1    (0x72) — freq / phase seq / energy dir [live state]
 };
 bool atm90e32_ic_status(int icIndex, ATM90E32IcStatus *out);
+
+// Gain-write failure counts for THIS boot only (both reset to 0 at
+// the top of every setup_atm90e32() call, i.e. a fresh init - not a rolling
+// lifetime total). See the counters' doc comment in meter_atm90e32.cpp
+// (above setup_atm90e32()) for what each one means. Published under
+// subpanel_circuitsetup by mqtt_publish_CircuitSetup() (mqtt_client.cpp).
+uint32_t atm90e32_stats_gain_write_attempt_failures();
+uint32_t atm90e32_stats_gain_write_final_failures();
+
+// Count of runtime gain-register reversions caught and repaired by
+// poll_atm90e32()'s periodic check (ATM90E32_RUNTIME_GAIN_CHECK_INTERVAL_POLLS,
+// meter_atm90e32.cpp) - distinct from the two above, which only cover the
+// one-time boot sequence. Also reset to 0 at the top of every
+// setup_atm90e32() call.
+uint32_t atm90e32_stats_gain_runtime_drift_repairs();
+
+// True if this IC (flat index: board*2 + 0=IC1/1=IC2) failed BOTH rounds of
+// the 2-rounds-x-3-attempts gain-write retry - at boot or, if it drifted
+// later, via poll_atm90e32()'s periodic runtime check - and is therefore a
+// "suspect metering IC/blade" rather than just a transient retry. See
+// meter_atm90e32.cpp's ic_suspect[] doc comment. Published under
+// subpanel_atm90e32_diag by mqtt_publish_ATM90E32Diagnostic() (mqtt_client.cpp).
+bool atm90e32_ic_suspect(int icIndex);
+
+// Total suspect ICs across all commissioned boards (0 if everything's healthy).
+int atm90e32_suspect_count();
+
+// The GPIO this IC's CS line is wired to (flat index: board*2 + 0=IC1/1=IC2).
+// Returns -1 if out of range. See pins.h for the physical board/silkscreen
+// mapping each GPIO corresponds to.
+int atm90e32_ic_cs_pin(int icIndex);
 
 // Override the software correction for one CT channel (0..ATM90E32_NUM_CHANNELS-1).
 // Pass NAN for either argument to leave that multiplier unchanged. A negative

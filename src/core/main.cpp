@@ -150,10 +150,16 @@
  * the same thing in its own spi_cs_init() (EVPE/src/main.cpp:131) for exactly
  * this reason.
  *
- * NOTE: only pins for compiled-in features are driven here. If an ATM90E32
- * stack board is PHYSICALLY attached but excluded by ATM90E32_NUM_BOARDS, its
- * CS lines still float and can still corrupt the bus. Match
- * ATM90E32_NUM_BOARDS to the hardware actually fitted.
+ * NOTE: all three ATM90E32 stack boards' CS lines are deasserted here
+ * unconditionally whenever METER_TYPE_ATM90E32 is compiled in - not just
+ * however many are currently commissioned (data/config.json's
+ * "atm90e32_calibration.active_boards", a runtime setting now - see
+ * atm90e32_active_board_count() in atm90e32_calibration.h/.cpp). A board
+ * that's wired but not yet marked active still needs its CS line held high,
+ * or it floats and can corrupt the shared bus exactly as described above;
+ * only a board that's genuinely NOT populated is safe to ignore, and this
+ * function can't tell the difference from the active_boards setting alone -
+ * so it always drives all three.
  */
 static void spi_cs_init() {
     // Set all SPI chip-select pins HIGH (they are active low).
@@ -178,17 +184,15 @@ static void spi_cs_init() {
 #endif
 
 #ifdef METER_TYPE_ATM90E32
-    // Two ICs per stacked board; only the boards actually configured.
+    // Two ICs per stacked board, all three board pairs always - see this
+    // function's doc comment for why "only the boards actually configured"
+    // is no longer correct now that the board count is a runtime setting.
     pinMode(ATM90E32_IC1_CS, OUTPUT);   digitalWrite(ATM90E32_IC1_CS, HIGH);
     pinMode(ATM90E32_IC2_CS, OUTPUT);   digitalWrite(ATM90E32_IC2_CS, HIGH);
-  #if ATM90E32_NUM_BOARDS >= 2
     pinMode(ATM90E32_IC1_CS_1, OUTPUT); digitalWrite(ATM90E32_IC1_CS_1, HIGH);
     pinMode(ATM90E32_IC2_CS_1, OUTPUT); digitalWrite(ATM90E32_IC2_CS_1, HIGH);
-  #endif
-  #if ATM90E32_NUM_BOARDS >= 3
     pinMode(ATM90E32_IC1_CS_2, OUTPUT); digitalWrite(ATM90E32_IC1_CS_2, HIGH);
     pinMode(ATM90E32_IC2_CS_2, OUTPUT); digitalWrite(ATM90E32_IC2_CS_2, HIGH);
-  #endif
 #endif
 
     Serial.println("INFO - SPI chip selects deasserted");

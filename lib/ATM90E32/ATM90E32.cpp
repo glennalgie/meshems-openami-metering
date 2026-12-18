@@ -32,7 +32,8 @@ const uint32_t ATM90E32_POWER_OFFSET_MAGIC = 0x504F4631UL;
 }  // namespace
 
 ATM90E32::ATM90E32(void)
-    : _cs(-1), _legacyLineFrequencyRaw(0), _usingLegacyBegin(false), _begun(false), _config() {
+    : _cs(-1), _legacyLineFrequencyRaw(0), _usingLegacyBegin(false), _begun(false),
+      _lastGainWritten(false), _lastBeginSucceeded(false), _config() {
 }
 
 ATM90E32::~ATM90E32() {
@@ -64,7 +65,17 @@ unsigned short ATM90E32::CommEnergyIC(unsigned char rw, unsigned short address, 
 #endif
 
   digitalWrite(_cs, LOW);
-  delayMicroseconds(10);
+  // CS-assert-to-first-clock-edge settle time. Was 10us; bumped to 30us then
+  // 40us, 18 Dec 2026 - 30us matched EVPE's lib/ATM90E32/ATM90E32.cpp
+  // exactly (see project_atm90e32_cfgregaccen_bug.md), but a gain reversion
+  // on IC2 still showed up at RUNTIME afterward (several poll cycles into a
+  // clean boot, not during the two-IC begin() race that prompted the 30us
+  // change) - so this margin alone was not sufficient either. 40us is a
+  // further empirical bump, not matched against any known-good reference;
+  // the real safety net against this class of fault is the periodic runtime
+  // gain check-and-repair in poll_atm90e32() (meter_atm90e32.cpp), which
+  // does not depend on this delay being exactly right.
+  delayMicroseconds(40);
 
   for (byte i = 0; i < 2; i++) {
     SPI.transfer(*addressData);
@@ -329,11 +340,43 @@ bool ATM90E32::VerifyGainWrites() {
   return true;
 }
 
+// Write16Register(reg, value) with validate=false (its default) is
+// fire-and-forget: CommEnergyIC() posts the SPI transfer and nothing checks
+// whether the chip actually latched it. Write16Register(reg, value, true)
+// does call ValidateLastSPIData() to check, but as a void function it then
+// discards the result - so even with validate=true nothing upstream could
+// ever learn a write failed. This matters for the gain registers
+// specifically: a dropped write here isn't a cosmetic miss, it silently
+// leaves the chip computing voltage/current against its power-on-reset gain
+// (0x8000) or whatever the previous calibration left behind, while every
+// upstream log line (this driver has no logging of its own) reports the
+// newly-requested gain as if it took effect. Observed directly, 17 Dec 2026:
+// after a config.json-driven CT/VT recalibration, the chip kept reporting
+// the OLD voltage, and reading UgainA/IgainA/B/C back (ATM90E32.h's public
+// GetValueRegister(), from meter_atm90e32.cpp) showed the power-on-reset
+// default (0x8000) on some registers and 0xFFFF (this library's own
+// documented "nothing is driving the bus" signature, see
+// meter_atm90e32.cpp's liveness-probe comment) on others - i.e. the write
+// never landed, on more than one register, on more than one IC.
+// Retries bounded at 3 attempts (one write rarely needs more than one retry
+// on a real transient SPI glitch; this is not a rare-event backoff loop).
+bool ATM90E32::WriteGainRegister(uint16_t reg, uint16_t value) {
+  constexpr uint8_t kMaxAttempts = 3;
+  for (uint8_t attempt = 0; attempt < kMaxAttempts; attempt++) {
+    Write16Register(reg, value);
+    if (ValidateLastSPIData(value)) {
+      return true;
+    }
+    delayMicroseconds(50);
+  }
+  return false;
+}
+
 void ATM90E32::ApplyGainRegisters() {
   BeginConfiguration();
   for (uint8_t phase = 0; phase < 3; phase++) {
-    Write16Register(GetVoltageGainRegister(static_cast<Phase>(phase)), _phaseState[phase].voltageGain);
-    Write16Register(GetCurrentGainRegister(static_cast<Phase>(phase)), _phaseState[phase].currentGain);
+    WriteGainRegister(GetVoltageGainRegister(static_cast<Phase>(phase)), _phaseState[phase].voltageGain);
+    WriteGainRegister(GetCurrentGainRegister(static_cast<Phase>(phase)), _phaseState[phase].currentGain);
   }
   EndConfiguration();
 }
@@ -370,21 +413,39 @@ bool ATM90E32::BeginInternal(uint16_t mmode0, uint16_t sagPeakConfig, uint16_t f
                              uint16_t freqLowThreshold, uint16_t sagThreshold, uint16_t overVoltageThreshold) {
   if (_cs < 0) {
     _begun = false;
+    _lastBeginSucceeded = false;
     return false;
   }
 
   pinMode(_cs, OUTPUT);
   digitalWrite(_cs, HIGH);
-  SPI.begin();
-
+  // SPI.begin() is NOT called here - deliberately, matching EVPE's working
+  // bring-up for this same CircuitSetup 6-channel hardware (EVPE's
+  // lib/ATM90E32/ATM90E32.cpp explicitly comments out SPI.begin() inside
+  // begin() and calls it exactly once, in main.cpp's setup(), before any IC
+  // is configured). This library previously called SPI.begin() once per IC
+  // instead. That alone did not fully explain the 17-18 Dec 2026 symptoms
+  // (IC1's gain registers read back correct immediately after its own
+  // begin(), then wrong once a second IC's begin() ran next) - see below for
+  // the other divergence from EVPE found in the same investigation.
   Write16Register(SoftReset, 0x789A);
-  delay(6);
+  // No delay here and no CfgRegAccEn echo-check/early-abort below - EVPE's
+  // begin() (lib/ATM90E32/ATM90E32.cpp in the EVPE repo) has neither: it
+  // writes SoftReset then CfgRegAccEn=0x55AA back-to-back and unconditionally
+  // proceeds through the entire sequence. This version previously inserted
+  // delay(6) plus a ValidateLastSPIData(0x55AA) check that, on mismatch, set
+  // _begun=false and returned early - skipping MeterEn, every threshold
+  // write, and ApplyRuntimeCalibrationToRegisters() (the gain writes)
+  // entirely for that IC, SILENTLY (the legacy 7-arg begin() overload this
+  // driver calls is void and discards BeginInternal()'s return value - see
+  // LastBeginSucceeded()). A flaky/false-negative echo read on just one of
+  // two ICs on the same bus - not proven, but consistent with IC2
+  // consistently showing LastGainWritten()=false while IC1 does not -
+  // would reproduce exactly that symptom every run. Removed to match EVPE's
+  // unconditional sequence; _lastBeginSucceeded and _lastGainWritten
+  // (both read back for real at the end of this function) are the real
+  // confirmation now, not a mid-sequence guess.
   Write16Register(CfgRegAccEn, 0x55AA);
-  if (!ValidateLastSPIData(0x55AA)) {
-    _begun = false;
-    EndConfiguration();
-    return false;
-  }
 
   Write16Register(MeterEn, 0x0001);
   Write16Register(SagPeakDetCfg, sagPeakConfig);
@@ -426,8 +487,16 @@ bool ATM90E32::BeginInternal(uint16_t mmode0, uint16_t sagPeakConfig, uint16_t f
   EndConfiguration();
 
   ApplyRuntimeCalibrationToRegisters();
+  // Real readback of UgainA/B/C and IgainA/B/C against what ApplyGainRegisters()
+  // (called just above, via ApplyRuntimeCalibrationToRegisters()) just asked
+  // the chip to store - not merely whether the SPI transfer that carried the
+  // write echoed back cleanly (WriteGainRegister() already checked
+  // that, per-write, on the way in). See LastGainWritten()'s doc
+  // comment (ATM90E32.h) for why this additional, coarser check exists.
+  _lastGainWritten = VerifyGainWrites();
 
   _begun = true;
+  _lastBeginSucceeded = true;
   return true;
 }
 

@@ -456,6 +456,25 @@ class ATM90E32 {
   unsigned short GetMeterStatus1();
 
   // ---- LOCAL ADDITION (not in upstream CircuitSetup/ATM90E32 2.0) ----
+  // True if the gain registers (UgainA/B/C, IgainA/B/C) this IC was last
+  // begin()'d with were confirmed, by reading them straight back off the
+  // chip (VerifyGainWrites(), called at the end of BeginInternal()), to
+  // actually hold the requested values. The legacy 7-arg begin() overload
+  // is void and discards BeginInternal()'s own success/failure - this is
+  // the only way a caller using that overload can find out a calibration
+  // write didn't take. Not meaningful before begin() returns.
+  bool LastGainWritten() const { return _lastGainWritten; }
+
+  // True if the most recent begin() ran its full register-write sequence to
+  // completion (BeginInternal() reached its normal end) rather than bailing
+  // out early (e.g. _cs < 0). The legacy 7-arg begin() overload this driver
+  // uses is void and discards BeginInternal()'s own bool return, so without
+  // this a caller has no way to tell the two apart - see the removed
+  // CfgRegAccEn echo-check/early-abort in BeginInternal() (ATM90E32.cpp) for
+  // the specific case this was added to catch.
+  bool LastBeginSucceeded() const { return _lastBeginSucceeded; }
+
+  // ---- LOCAL ADDITION (not in upstream CircuitSetup/ATM90E32 2.0) ----
   // Write-1-to-clear the latched interrupt status registers. Without these the
   // flags returned by GetSysStatus0()/GetSysStatus1() accumulate from boot and
   // can only be read as "seen since power-on"; clearing after each poll turns
@@ -528,6 +547,7 @@ class ATM90E32 {
   int32_t Read32Register(uint16_t regHigh, uint16_t regLow);
   void Write16Register(uint16_t reg, uint16_t value, bool validate = false);
   bool ValidateLastSPIData(uint16_t expected);
+  bool WriteGainRegister(uint16_t reg, uint16_t value);
   void BeginConfiguration();
   void EndConfiguration();
   bool BeginInternal(uint16_t mmode0, uint16_t sagPeakConfig, uint16_t freqHighThreshold,
@@ -598,6 +618,12 @@ class ATM90E32 {
   uint16_t _legacyLineFrequencyRaw;
   bool _usingLegacyBegin;
   bool _begun;
+  // Set at the end of BeginInternal() from VerifyGainWrites() - see
+  // LastGainWritten()'s declaration (public section above) for why
+  // this exists.
+  bool _lastGainWritten;
+  // Set at both return points of BeginInternal() - see LastBeginSucceeded().
+  bool _lastBeginSucceeded;
   Config _config;
   RuntimePhaseState _phaseState[3];
 };
