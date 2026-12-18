@@ -205,8 +205,8 @@ static bool begin_with_gain_retry_rounds(ATM90E32 &ic, const char* icLabel, int 
  * CS pin, CT range) is right there in the same line, not something you have
  * to cross-reference.
  *
- * Also published over MQTT by mqtt_publish_ATM90E32Diagnostic()
- * (mqtt_client.cpp, subpanel_atm90e32_diag) - this function and that one
+ * Also published over MQTT by mqtt_publish_CircuitSetup()'s "ics" array
+ * (mqtt_client.cpp, subpanel_circuitsetup) - this function and that one
  * should stay reporting the same underlying ic_suspect[]/counters, just to
  * different destinations.
  */

@@ -248,7 +248,8 @@ uint32_t atm90e32_stats_gain_runtime_drift_repairs();
 // later, via poll_atm90e32()'s periodic runtime check - and is therefore a
 // "suspect metering IC/blade" rather than just a transient retry. See
 // meter_atm90e32.cpp's ic_suspect[] doc comment. Published under
-// subpanel_atm90e32_diag by mqtt_publish_ATM90E32Diagnostic() (mqtt_client.cpp).
+// subpanel_circuitsetup's "ics" array by mqtt_publish_CircuitSetup()
+// (mqtt_client.cpp).
 bool atm90e32_ic_suspect(int icIndex);
 
 // Total suspect ICs across all commissioned boards (0 if everything's healthy).

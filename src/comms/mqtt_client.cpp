@@ -586,6 +586,43 @@ void mqtt_publish_CircuitSetup(long timestamp) {
   // than anything in the one-time boot sequence. See meter_atm90e32.cpp's
   // check_and_repair_runtime_gain() doc comment.
   jsonDoc["gain_runtime_drift_repairs"] = atm90e32_stats_gain_runtime_drift_repairs();
+  // Per-IC health, merged in here (was a separate subpanel_atm90e32_diag
+  // subtopic, 18 Dec 2026 - folded into this one since both are
+  // "CircuitSetup/ATM90E32 commissioning health" at different granularity,
+  // board_ok[] above vs. per-IC below, and didn't need two topics). A
+  // "suspect metering IC/blade" (meter_atm90e32.cpp's ic_suspect[] - an IC
+  // that failed 2 full rounds of 3 begin() attempts, at boot or at runtime,
+  // see begin_with_gain_retry_rounds()'s doc comment) is a more specific
+  // signal than board_ok[] alone: a board can be "ok" (IC1 responding) while
+  // its IC2 is suspect, which board_ok[] can't express. Board 1 (0-indexed)
+  // IC2 on this deployment was the case this was built for, 18 Dec 2026 -
+  // see project_atm90e32_cfgregaccen_bug.md.
+  //
+  // BACKLOG: fold into a future dedicated alerts subtopic (dtmami/alerts in
+  // the sibling DTM-EMS product, NESL-admin/dtm-ems branch
+  // dtm-ems-atm90E36, include/energy/opendtm_model.h's
+  // OpenDTMAlertState/OpenDTMEventTiming) once one exists here - a
+  // "suspect_hw" alert would carry the same ic_suspect[] signal these
+  // fields already have, just wrapped in that struct's
+  // active/occurrence_count/active_since_ms/recommendation shape instead of
+  // a flat per-IC array, and able to notify once-on-transition rather than
+  // every publish cycle. Not built now because this codebase has no alerts
+  // subtopic yet to extend - these fields are what that extension would
+  // read from.
+  jsonDoc["suspect_count"] = atm90e32_suspect_count();
+  JsonArray ics = jsonDoc["ics"].to<JsonArray>();
+  for (int board = 0; board < atm90e32_active_board_count(); board++) {
+    for (int half = 0; half < 2; half++) {
+      const int icIndex = board * 2 + half;
+      JsonObject ic = ics.add<JsonObject>();
+      ic["board"] = board;
+      ic["ic"] = half + 1;  // 1=IC1, 2=IC2 - matches the ATM90E32_IC1/IC2 serial labels
+      ic["cs_gpio"] = atm90e32_ic_cs_pin(icIndex);
+      ic["ct_start"] = board * 6 + half * 3 + 1;
+      ic["ct_end"] = board * 6 + half * 3 + 3;
+      ic["suspect"] = atm90e32_ic_suspect(icIndex);
+    }
+  }
 #else
   jsonDoc["backend"] = "Modbus";
   jsonDoc["boards"] = 0;
@@ -600,51 +637,6 @@ void mqtt_publish_CircuitSetup(long timestamp) {
   }
   mqtt_publish_json("subpanel_circuitsetup", &jsonDoc);
 }
-
-#ifdef METER_TYPE_ATM90E32
-// Per-IC ATM90E32 health, dedicated from subpanel_circuitsetup's
-// board-level board_ok[] because a "suspect metering IC/blade" (meter_atm90e32.cpp's
-// ic_suspect[] - an IC that failed 2 full rounds of 3 begin() attempts, at
-// boot or at runtime, see begin_with_gain_retry_rounds()'s doc comment) is a
-// different, more specific signal than "this board didn't respond at all."
-// Board 1 (0-indexed) IC2 on this deployment is the case this was built
-// for, 18 Dec 2026 - see project_atm90e32_cfgregaccen_bug.md.
-//
-// BACKLOG: fold this into a future dedicated alerts subtopic (dtmami/alerts
-// in the sibling DTM-EMS product, NESL-admin/dtm-ems branch dtm-ems-atm90E36,
-// include/energy/opendtm_model.h's OpenDTMAlertState/OpenDTMEventTiming) once
-// one exists here - a "suspect_hw" alert would carry the same ic_suspect[]
-// signal this topic already has, just wrapped in that struct's
-// active/occurrence_count/active_since_ms/recommendation shape instead of a
-// flat per-IC array, and able to notify once-on-transition rather than every
-// publish cycle. Not built now because this codebase has no alerts subtopic
-// yet to extend - this function is what that extension would read from.
-void mqtt_publish_ATM90E32Diagnostic(long timestamp) {
-  JsonDocument jsonDoc;
-  jsonDoc["timestamp"] = timestamp;
-  const int activeBoards = atm90e32_active_board_count();
-  jsonDoc["active_boards"] = activeBoards;
-  jsonDoc["suspect_count"] = atm90e32_suspect_count();
-  jsonDoc["gain_write_attempt_failures"] = atm90e32_stats_gain_write_attempt_failures();
-  jsonDoc["gain_write_final_failures"] = atm90e32_stats_gain_write_final_failures();
-  jsonDoc["gain_runtime_drift_repairs"] = atm90e32_stats_gain_runtime_drift_repairs();
-
-  JsonArray ics = jsonDoc["ics"].to<JsonArray>();
-  for (int board = 0; board < activeBoards; board++) {
-    for (int half = 0; half < 2; half++) {
-      const int icIndex = board * 2 + half;
-      JsonObject ic = ics.add<JsonObject>();
-      ic["board"] = board;
-      ic["ic"] = half + 1;  // 1=IC1, 2=IC2 - matches the ATM90E32_IC1/IC2 serial labels
-      ic["cs_gpio"] = atm90e32_ic_cs_pin(icIndex);
-      ic["ct_start"] = board * 6 + half * 3 + 1;
-      ic["ct_end"] = board * 6 + half * 3 + 3;
-      ic["suspect"] = atm90e32_ic_suspect(icIndex);
-    }
-  }
-  mqtt_publish_json("subpanel_atm90e32_diag", &jsonDoc);
-}
-#endif
 
 void mqtt_publish_SSR(long timestamp) {
   JsonDocument jsonDoc;
@@ -1248,18 +1240,12 @@ void loop_mqtt() {
       }
 
       if (publish_due(lastCircuitSetupMs, MQTTPublish_circuitsetup_rate)) {
+      // Board- and per-IC-level ATM90E32 health are both inside this one
+      // call now (see mqtt_publish_CircuitSetup()'s "ics"/"suspect_count"
+      // fields) - no separate diagnostic publish alongside it.
       mqtt_publish_CircuitSetup(loop_timestamp);
       #ifdef ENABLE_DEBUG
       Serial.println("Published CircuitSetup meter mapping");
-      #endif
-      #ifdef METER_TYPE_ATM90E32
-      // Same cadence as the board-mapping publish above - both are
-      // "CircuitSetup/ATM90E32 commissioning health", just at different
-      // granularity (per-board vs. per-IC).
-      mqtt_publish_ATM90E32Diagnostic(loop_timestamp);
-      #ifdef ENABLE_DEBUG
-      Serial.println("Published ATM90E32 diagnostic report");
-      #endif
       #endif
       }
 
