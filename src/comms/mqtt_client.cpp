@@ -386,7 +386,6 @@ void mqtt_publish_Meter(int meterId, const PowerData& meterData) {
   // correct phase using configuration data about which meter is on which phase.
   //TODO grab the specific cached meterId  PowerData[i] for example
   const int phaseIndex = (meterData.phase >= 0) ? (meterData.phase % 3) : (meterId % 3);
-  sunSpecData.Phase = phaseIndex + 1; // SunSpec Model 11: 1=A, 2=B, 3=C.
   sunSpecData.PhV= meterData.voltage;
   sunSpecData.PhA = meterData.current;
   sunSpecData.PhW = meterData.active_power * 1000;
@@ -422,7 +421,7 @@ void mqtt_publish_Meter(int meterId, const PowerData& meterData) {
   JsonDocument jsonDoc;
   jsonDoc["timestamp"] = timestamp;
   jsonDoc["meter_id"] = meterId;
-  jsonDoc["phase"] = phaseIndex + 1;
+  jsonDoc["Phase"] = phaseIndex + 1;
   jsonDoc["phase_label"] = phase_color_label(phaseIndex);
   // Totals, then details, then SSR items - sunSpecData.toJson() writes totals
   // (TotWhImport..TotDayWhExport) before details (Hz/PhA/PhV/PhW/VA/Var/PF),

@@ -46,13 +46,15 @@ struct SunSpecModel11 { // used for single phase per tenant meter reports - bill
     float THD_V = 0.0; // THD Voltage (%)
 
     void toJson(JsonDocument& doc) const {
-        // Identity (model_id/length/Phase/Hz) first, then totals, then the
+        // Identity (model_id/length/Hz) first, then totals, then the
         // remaining real-time details - matches the order the caller
         // (mqtt_publish_Meter(), mqtt_client.cpp) now assembles the rest of
         // the meter_x payload in: identity, totals, details, then SSR items.
+        // Phase itself is NOT written here - mqtt_publish_Meter() already
+        // sets jsonDoc["Phase"] earlier in the payload; writing it again
+        // here under the same key was duplicate information on the wire.
         doc["model_id"] = model_id;
         doc["length"] = length;
-        doc["Phase"] = Phase; // track what phase the meter was added to at install/rebalanced service ticket time
         doc["Hz"] = Hz;
 
         doc["TotWhImport"] = TotWhImport;
