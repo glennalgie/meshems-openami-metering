@@ -50,6 +50,12 @@
 // stack and can trip a stack canary during boot.
 #include <metering/modbus_sht20.h>
 
+#ifdef ENABLE_RELAYS
+    // Cold/heat/humidity-triggered SSR automation, driven by this same SHT20
+    // reading - see poll_thermostats() below.
+    #include <hw/env_automation.h>
+#endif
+
 #if defined(ENABLE_LEAKAGE_MD0630)
     // IVY MD0630 Type-B AC+DC residual-current monitor — shares the RS-485 bus.
     #include <metering/modbus_md0630.h>
@@ -100,6 +106,25 @@ HardwareSerial _modbus1(1);                       // HW519 RS-485 transceiver
 Modbus_SHT20   sht20;                             // temperature/humidity sensor
 
 #if defined(ENABLE_LEAKAGE_MD0630)
+// BACKLOG (not implemented, 18 Dec 2026): mock vs. real is a compile-time
+// class choice (LEAKAGE_MOCK), not yet a data/config.json runtime setting
+// like the ATM90E32 VT/CT selection (atm90e32_calibration.h/.cpp) or the
+// subpanel_ENV/RCMleaks on-change publish rates. It's architecturally
+// closer than it looks, though: Modbus_MD0630_Mock already PUBLICLY
+// INHERITS Modbus_MD0630 and only overrides poll() (modbus_md0630.h) - so a
+// runtime toggle wouldn't need polymorphism/dependency injection, just:
+// always instantiate Modbus_MD0630_Mock (never the plain real class
+// directly), add a bool mock_enabled_ member + setter to that class, and
+// have its poll() override call Modbus_MD0630::poll() (the real read)
+// when disabled instead of synthesising a ramp. The config.json side would
+// be a small object alongside atm90e32_calibration - e.g.
+// "leakage_calibration": {"mock_enabled": true, "mock_ac_rate_mA_s": 0.5,
+// "mock_dc_rate_mA_s": 0.1} - grouped the same way VT/CT/active_boards are,
+// since this is the same "commissioning-time setting, no reflash" pattern.
+// NOT built now - time-varying mock behavior beyond the existing steady
+// ramp (spikes, scripted events) is a bigger design question than this
+// pass's scope, so the simple on/off toggle is deferred alongside it
+// rather than built halfway.
 #if defined(LEAKAGE_MOCK)
 Modbus_MD0630_Mock md0630;                        // AC+DC residual-current monitor (mock: synthesised ramp)
 #else
@@ -425,6 +450,9 @@ void poll_thermostats() {
     uint8_t result = sht20.poll();
     if (result == ModbusMaster::ku8MBSuccess) {
         ems_env_cache.updateModbusSensor(sht20.getTemperature(), sht20.getHumidity());
+#ifdef ENABLE_RELAYS
+        enforce_env_automation(sht20.getTemperature(), sht20.getHumidity());
+#endif
     } else {
         dump_uart_rx();
     }

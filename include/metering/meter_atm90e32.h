@@ -8,9 +8,20 @@
  *
  * The CircuitSetup 6-channel board carries two ATM90E32 energy-metering ICs.
  * Each IC measures three CT channels (A/B/C) plus one AC voltage reference.
- * Together they provide 6 independent current channels and a shared voltage
- * reading — ideal for sub-circuit (breaker-level) monitoring in a distribution
- * panel.
+ * Together they provide 6 independent current channels and, AS SHIPPED, a
+ * shared voltage reading (both ICs' voltage input wired to the same AC
+ * reference) — ideal for sub-circuit (breaker-level) monitoring in a
+ * distribution panel.
+ *
+ * HARDWARE NOTE: the board has cuttable solder traces that let each IC be
+ * routed its OWN independent AC voltage reference instead of sharing one -
+ * i.e. IC1 and IC2 on the same board can genuinely be on two different VTs
+ * (or two different phases/legs), not just two different CT sets on one
+ * shared voltage. This is exactly why calibration in this driver is
+ * per-IC, not per-board (see atm90e32_calibration.h's voltage_transformer
+ * selection, one entry per IC in data/config.json's "ics" array) - the
+ * software already assumes independence the hardware doesn't force you
+ * into, but does let you use if that trace is cut.
  *
  * Communication is over SPI; this driver is therefore NOT guarded by
  * ENABLE_MODBUS_MASTER.  Enable it with METER_TYPE_ATM90E32 in platformio.ini.

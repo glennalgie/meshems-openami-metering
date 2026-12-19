@@ -46,16 +46,14 @@ struct SunSpecModel11 { // used for single phase per tenant meter reports - bill
     float THD_V = 0.0; // THD Voltage (%)
 
     void toJson(JsonDocument& doc) const {
+        // Identity (model_id/length/Phase/Hz) first, then totals, then the
+        // remaining real-time details - matches the order the caller
+        // (mqtt_publish_Meter(), mqtt_client.cpp) now assembles the rest of
+        // the meter_x payload in: identity, totals, details, then SSR items.
         doc["model_id"] = model_id;
         doc["length"] = length;
         doc["Phase"] = Phase; // track what phase the meter was added to at install/rebalanced service ticket time
         doc["Hz"] = Hz;
-        doc["PhA"] = PhA;
-        doc["PhV"] = PhV;
-        doc["PhW"] = PhW;
-        doc["VA"] = VA;
-        doc["Var"] = Var;
-        doc["PF"] = PF;
 
         doc["TotWhImport"] = TotWhImport;
         doc["TotWhExport"] = TotWhExport;
@@ -69,6 +67,13 @@ struct SunSpecModel11 { // used for single phase per tenant meter reports - bill
         doc["TotHrWhExport"] = TotHrWhExport;
         doc["TotDayWhImport"] = TotDayWhImport;
         doc["TotDayWhExport"] = TotDayWhExport;
+
+        doc["PhA"] = PhA;
+        doc["PhV"] = PhV;
+        doc["PhW"] = PhW;
+        doc["VA"] = VA;
+        doc["Var"] = Var;
+        doc["PF"] = PF;
 
         // TODO move this out as a hourly publish of Harmonics subtopic per meterid  subtopic  -its too much detail for now Labelled Harmonics
         /*JsonObject harmonics = doc.createNestedObject("harmonics");

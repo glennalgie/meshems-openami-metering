@@ -25,7 +25,14 @@
  *
  * Granularity is per-IC: up to ATM90E32_MAX_BOARDS*2 (6) ATM90E32 ICs across
  * up to 3 stacked CircuitSetup boards, each independently selecting its own
- * CT model (3 CT channels/IC) and VT model (1 voltage reference/IC).
+ * CT model (3 CT channels/IC) and VT model (1 voltage reference/IC). This
+ * isn't just a software nicety for a case the hardware can't actually
+ * produce: the CircuitSetup board ships with both ICs' voltage input wired
+ * to the same shared AC reference, but has cuttable solder traces that let
+ * each IC be routed its own independent VT instead (see meter_atm90e32.h's
+ * file header) - so two ICs on the same physical board can genuinely need
+ * two different voltage_transformer selections, not just two different CT
+ * sets on one shared voltage.
  *
  * This board already has a per-channel software trim (cur_mul[]/pow_mul[] in
  * meter_atm90e32.cpp), which is what DTM-EMS's ad-hoc "ct_multiplier" field

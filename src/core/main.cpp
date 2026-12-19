@@ -113,6 +113,7 @@
 #ifdef ENABLE_RELAYS
   #include <hw/relay.h>
   #include <hw/i2c_ssr_bank.h>
+  #include <hw/env_automation.h>
 #endif
 
 // ---- SD Card ----------------------------------------------------------------
@@ -268,6 +269,7 @@ void setup() {
 #ifdef ENABLE_RELAYS
     setup_relays();
     setup_i2c_ssr_bank();
+    setup_env_automation();
 #endif
 
 #ifdef ENABLE_SD_CARD

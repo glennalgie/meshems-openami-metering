@@ -119,6 +119,7 @@ last_bandwidth_report_time  time in secs since last report
 #include <metering/sunspec_model_1.h>
 #ifdef ENABLE_RELAYS
   #include <hw/i2c_ssr_bank.h>
+  #include <hw/env_automation.h>
 #endif
 #include <metering/sunspec_model_11.h>
 #include <metering/ems_env_model.h>
@@ -396,6 +397,11 @@ void mqtt_publish_Meter(int meterId, const PowerData& meterData) {
   jsonDoc["meter_id"] = meterId;
   jsonDoc["phase"] = phaseIndex + 1;
   jsonDoc["phase_label"] = (phaseIndex == 0) ? "A" : ((phaseIndex == 1) ? "B" : "C");
+  // Totals, then details, then SSR items - sunSpecData.toJson() writes totals
+  // (TotWhImport..TotDayWhExport) before details (Hz/PhA/PhV/PhW/VA/Var/PF),
+  // so calling it here (ahead of the SSR block below) gives the whole
+  // meter_x payload that same totals -> details -> SSR item order on the wire.
+  sunSpecData.toJson(jsonDoc);
 #ifdef ENABLE_RELAYS
   const RelayRule relayRule = get_relay_rule((uint8_t)meterId);
   const bool relayMapped = (meterId >= 0 && meterId < get_i2c_ssr_channel_count());
@@ -444,7 +450,6 @@ void mqtt_publish_Meter(int meterId, const PowerData& meterData) {
   jsonDoc["exceeded_since_ms"] = 0;
   jsonDoc["warning_since_ms"] = 0;
 #endif
-  sunSpecData.toJson(jsonDoc);
 
   mqtt_publish_json(topicBuf, &jsonDoc);
 }
@@ -546,6 +551,23 @@ void mqtt_publish_EMS_ENV(long timestamp) {
 #endif
   jsonDoc["ble"] = "down";
   jsonDoc["ble_up"] = false;
+#ifdef ENABLE_RELAYS
+  // Cold/heat/humidity SSR automation state - driven by this same SHT20
+  // reading (env_automation.h), surfaced here rather than a separate topic
+  // since it's just another view of the temp/humidity data already above.
+  {
+    const EnvAutomationRule envRule = get_env_automation_rule();
+    jsonDoc["cold_trigger_c"] = envRule.cold_trigger_c;
+    jsonDoc["cold_relay"] = envRule.cold_relay;
+    jsonDoc["cold_active"] = envRule.cold_active;
+    jsonDoc["heat_trigger_c"] = envRule.heat_trigger_c;
+    jsonDoc["heat_relay"] = envRule.heat_relay;
+    jsonDoc["heat_active"] = envRule.heat_active;
+    jsonDoc["humid_trigger_pct"] = envRule.humid_trigger_pct;
+    jsonDoc["humid_relay"] = envRule.humid_relay;
+    jsonDoc["humid_active"] = envRule.humid_active;
+  }
+#endif
 #ifdef ENABLE_ETHERNET
   jsonDoc["eth"] = ethernet_connected() ? "up" : "down";
   jsonDoc["eth_up"] = ethernet_connected();
@@ -563,11 +585,11 @@ void mqtt_publish_CircuitSetup(long timestamp) {
   jsonDoc["timestamp"] = timestamp;
   jsonDoc["meter_count"] = MODBUS_NUM_METERS;
 #ifdef METER_TYPE_ATM90E32
-  jsonDoc["backend"] = "ATM90E32";
+  jsonDoc["meter_SOC"] = "ATM90E32";
   // Runtime-commissioned count (data/config.json's "active_boards"), not
   // the ATM90E32_MAX_BOARDS hardware ceiling - see
   // atm90e32_active_board_count()'s doc comment (atm90e32_calibration.h).
-  jsonDoc["boards"] = atm90e32_active_board_count();
+  jsonDoc["board_count"] = atm90e32_active_board_count();
   JsonArray boards = jsonDoc["board_ok"].to<JsonArray>();
   for (int board = 0; board < atm90e32_active_board_count(); board++) {
     boards.add(atm90e32_board_ok(board));
@@ -624,8 +646,8 @@ void mqtt_publish_CircuitSetup(long timestamp) {
     }
   }
 #else
-  jsonDoc["backend"] = "Modbus";
-  jsonDoc["boards"] = 0;
+  jsonDoc["meter_SOC"] = "Modbus";
+  jsonDoc["board_count"] = 0;
 #endif
   JsonArray meters = jsonDoc["meters"].to<JsonArray>();
   for (int meterId = 0; meterId < MODBUS_NUM_METERS; meterId++) {
@@ -731,14 +753,14 @@ void mqtt_publish_Leakage(String meterId, const PowerData& meterData) {
   jsonDoc["timestamp"] = timestamp;
 
   mqtt_publish_json(topicBuf.c_str(), &jsonDoc);
-
-  // Plain-number topics so MQTT Explorer (and dashboards) can CHART the leakage
-  // live — MQTT Explorer only graphs topics whose payload is a single number.
-  char v[16];
-  snprintf(v, sizeof(v), "%.2f", leakageData.acSinusoidal.value_mA);
-  mqtt_publish_retained_value("rcm_ac_mA", v);
-  snprintf(v, sizeof(v), "%.2f", leakageData.dc.value_mA);
-  mqtt_publish_retained_value("rcm_dc_mA", v);
+  // The standalone rcm_ac_mA/rcm_dc_mA plain-number retained topics (removed
+  // 18 Dec 2026) were a separate publish for the exact same values already
+  // in the JSON above (acSinusoidal.value_mA / dc.value_mA) - merged away
+  // rather than kept as a duplicate. NOTE: this does trade away one real
+  // capability - MQTT Explorer (and similar dashboards) only auto-charts a
+  // topic whose payload is a single plain number, so acSinusoidal/dc's
+  // value_mA now need a JSON-path-aware chart/dashboard to graph live,
+  // where the old rcm_ac_mA/rcm_dc_mA topics worked out of the box.
 }
 
 /*
@@ -1047,6 +1069,71 @@ static void cmd_relay(const JsonDocument& doc) {
                       r.closed ? "yes" : "no");
     }
 }
+
+/**
+ * MQTT env automation command examples on openami/<device_id>/cmd.
+ *
+ * Configure a trigger:
+ *   {"cmd":"env_relay","trigger":"cold","threshold_c":5.0,"hysteresis_c":1.5,"relay":3}
+ *   {"cmd":"env_relay","trigger":"heat","threshold_c":35.0,"hysteresis_c":1.5,"relay":4}
+ *   {"cmd":"env_relay","trigger":"humid","threshold_pct":80.0,"hysteresis_pct":15.0,"relay":5}
+ *
+ * Disable a trigger (relay assignment is kept, threshold cleared):
+ *   {"cmd":"env_relay","trigger":"heat","enabled":false}
+ *
+ * trigger is one of "cold"/"heat"/"humid" (temperature triggers use
+ * threshold_c/hysteresis_c; humid uses threshold_pct/hysteresis_pct).
+ * hysteresis defaults: 1.5C for cold/heat, 15% for humid - see
+ * EnvAutomationRule (env_automation.h).
+ */
+static void cmd_env_relay(const JsonDocument& doc) {
+    const char* trigger = doc["trigger"] | "";
+    EnvAutomationRule rule = get_env_automation_rule();
+
+    if (strcmp(trigger, "cold") == 0) {
+        if (doc["enabled"].is<bool>() && !doc["enabled"].as<bool>()) {
+            rule.cold_trigger_c = NAN;
+        } else if (doc["threshold_c"].is<float>() || doc["threshold_c"].is<int>()) {
+            rule.cold_trigger_c = doc["threshold_c"].as<float>();
+        }
+        if (doc["hysteresis_c"].is<float>() || doc["hysteresis_c"].is<int>()) {
+            rule.cold_hysteresis_c = doc["hysteresis_c"].as<float>();
+        }
+        if (doc["relay"].is<int>()) rule.cold_relay = (uint8_t)doc["relay"].as<int>();
+    } else if (strcmp(trigger, "heat") == 0) {
+        if (doc["enabled"].is<bool>() && !doc["enabled"].as<bool>()) {
+            rule.heat_trigger_c = NAN;
+        } else if (doc["threshold_c"].is<float>() || doc["threshold_c"].is<int>()) {
+            rule.heat_trigger_c = doc["threshold_c"].as<float>();
+        }
+        if (doc["hysteresis_c"].is<float>() || doc["hysteresis_c"].is<int>()) {
+            rule.heat_hysteresis_c = doc["hysteresis_c"].as<float>();
+        }
+        if (doc["relay"].is<int>()) rule.heat_relay = (uint8_t)doc["relay"].as<int>();
+    } else if (strcmp(trigger, "humid") == 0) {
+        if (doc["enabled"].is<bool>() && !doc["enabled"].as<bool>()) {
+            rule.humid_trigger_pct = NAN;
+        } else if (doc["threshold_pct"].is<float>() || doc["threshold_pct"].is<int>()) {
+            rule.humid_trigger_pct = doc["threshold_pct"].as<float>();
+        }
+        if (doc["hysteresis_pct"].is<float>() || doc["hysteresis_pct"].is<int>()) {
+            rule.humid_hysteresis_pct = doc["hysteresis_pct"].as<float>();
+        }
+        if (doc["relay"].is<int>()) rule.humid_relay = (uint8_t)doc["relay"].as<int>();
+    } else {
+        Serial.printf("env_relay cmd: unknown trigger '%s' (use cold/heat/humid)\n", trigger);
+        return;
+    }
+
+    set_env_automation_rule(rule);
+    rule = get_env_automation_rule();
+    Serial.printf("env_relay rules: cold trigger=%.1fC hyst=%.1fC relay=%u active=%s | "
+                  "heat trigger=%.1fC hyst=%.1fC relay=%u active=%s | "
+                  "humid trigger=%.1f%% hyst=%.1f%% relay=%u active=%s\n",
+                  rule.cold_trigger_c, rule.cold_hysteresis_c, rule.cold_relay, rule.cold_active ? "yes" : "no",
+                  rule.heat_trigger_c, rule.heat_hysteresis_c, rule.heat_relay, rule.heat_active ? "yes" : "no",
+                  rule.humid_trigger_pct, rule.humid_hysteresis_pct, rule.humid_relay, rule.humid_active ? "yes" : "no");
+}
 #endif // ENABLE_RELAYS
 
 // Dispatch table — add new {keyword, handler} rows here to extend.
@@ -1058,7 +1145,8 @@ static const CmdEntry cmd_table[] = {
   { "bms",      cmd_bms      },
   { "inverter", cmd_inverter },
 #ifdef ENABLE_RELAYS
-  { "relay",    cmd_relay    },
+  { "relay",      cmd_relay      },
+  { "env_relay",  cmd_env_relay  },
 #endif
 };
 
@@ -1189,6 +1277,156 @@ static void meter_publish_mark(int i, const PowerData &r, unsigned long nowMs) {
     meter_pub[i].seeded          = true;
 }
 
+// ---------------------------------------------------------------------------
+// Change-driven publishing for subpanel_ENV - same shape as the per-meter
+// helpers above (heartbeat interval + deadband-gated early publish), slowed
+// to a 5 min heartbeat (MQTTPublish_env_rate, config.cpp) 18 Dec 2026 since
+// cabinet temp/humidity don't need a 10 s poll rate - but door_open and the
+// wifi/eth/CircuitSetup connectivity flags are state transitions that should
+// still publish immediately, not wait up to 5 minutes.
+// ---------------------------------------------------------------------------
+#ifndef MQTT_ENV_DELTA_TEMP_C
+#define MQTT_ENV_DELTA_TEMP_C 0.5f       // cabinet temperature deadband (deg C)
+#endif
+#ifndef MQTT_ENV_DELTA_HUMIDITY_PCT
+#define MQTT_ENV_DELTA_HUMIDITY_PCT 2.0f // cabinet humidity deadband (%RH)
+#endif
+#ifndef MQTT_ENV_MIN_INTERVAL_MS
+#define MQTT_ENV_MIN_INTERVAL_MS 10000   // rate limit for change-triggered publishes
+#endif
+
+struct EnvPublishState {
+    float         last_temp_c = 0.0f;
+    float         last_humidity_pct = 0.0f;
+    bool          last_door_open = false;
+    bool          last_wifi_up = false;
+    bool          last_eth_up = false;
+    bool          last_cs_ok_0 = false;
+    bool          last_cs_ok_1 = false;
+    unsigned long last_publish_ms = 0;
+    bool          seeded = false;
+};
+static EnvPublishState env_pub;
+
+// True when the cabinet environment or any connectivity/board status flag
+// has moved enough to be worth a message right now, independent of the
+// heartbeat interval. door_open and the up/down flags are state transitions
+// (always "changed" the instant they flip, no deadband) since a cabinet
+// tamper event or a board going offline shouldn't wait for the next
+// heartbeat; temperature/humidity use a deadband so normal drift doesn't
+// retrigger every poll.
+static bool env_changed(unsigned long nowMs) {
+    if (!env_pub.seeded) return true;
+    if (nowMs - env_pub.last_publish_ms < MQTT_ENV_MIN_INTERVAL_MS) return false;
+
+    const bool wifi_up =
+#ifdef ENABLE_WIFI
+        wifi_client_connected();
+#else
+        false;
+#endif
+    const bool eth_up =
+#ifdef ENABLE_ETHERNET
+        ethernet_connected();
+#else
+        false;
+#endif
+    const bool cs_ok_0 =
+#ifdef METER_TYPE_ATM90E32
+        atm90e32_board_ok(0);
+#else
+        false;
+#endif
+    const bool cs_ok_1 =
+#ifdef METER_TYPE_ATM90E32
+        atm90e32_board_ok(1);
+#else
+        false;
+#endif
+
+    if (ems_env_cache.door_open != env_pub.last_door_open) return true;
+    if (wifi_up != env_pub.last_wifi_up) return true;
+    if (eth_up != env_pub.last_eth_up) return true;
+    if (cs_ok_0 != env_pub.last_cs_ok_0) return true;
+    if (cs_ok_1 != env_pub.last_cs_ok_1) return true;
+    if (fabsf(ems_env_cache.temperature_C - env_pub.last_temp_c) > MQTT_ENV_DELTA_TEMP_C) return true;
+    if (fabsf(ems_env_cache.humidity_percent - env_pub.last_humidity_pct) > MQTT_ENV_DELTA_HUMIDITY_PCT) return true;
+    return false;
+}
+
+static void env_publish_mark(unsigned long nowMs) {
+    env_pub.last_temp_c        = ems_env_cache.temperature_C;
+    env_pub.last_humidity_pct  = ems_env_cache.humidity_percent;
+    env_pub.last_door_open     = ems_env_cache.door_open;
+#ifdef ENABLE_WIFI
+    env_pub.last_wifi_up       = wifi_client_connected();
+#endif
+#ifdef ENABLE_ETHERNET
+    env_pub.last_eth_up        = ethernet_connected();
+#endif
+#ifdef METER_TYPE_ATM90E32
+    env_pub.last_cs_ok_0       = atm90e32_board_ok(0);
+    env_pub.last_cs_ok_1       = atm90e32_board_ok(1);
+#endif
+    env_pub.last_publish_ms    = nowMs;
+    env_pub.seeded             = true;
+}
+
+// ---------------------------------------------------------------------------
+// Change-driven publishing for subpanel_RCMleaks - same shape again, slowed
+// to a 15 min heartbeat (MQTTPublish_leakage_rate, config.cpp) 18 Dec 2026,
+// replacing the TODO that used to sit on this publish call. A fault
+// transition (threshold crossed, either direction) always publishes
+// immediately; the mA deadband otherwise keeps ramp/noise from retriggering
+// every poll.
+// ---------------------------------------------------------------------------
+#ifndef MQTT_LEAKAGE_DELTA_MA
+#define MQTT_LEAKAGE_DELTA_MA 1.0f       // leakage current deadband (mA)
+#endif
+#ifndef MQTT_LEAKAGE_MIN_INTERVAL_MS
+#define MQTT_LEAKAGE_MIN_INTERVAL_MS 10000
+#endif
+
+struct LeakagePublishState {
+    float         last_ac_sin_ma = 0.0f;
+    float         last_ac_pulse_ma = 0.0f;
+    bool          last_ac_sin_fault = false;
+    bool          last_ac_pulse_fault = false;
+    unsigned long last_publish_ms = 0;
+    bool          seeded = false;
+};
+static LeakagePublishState leakage_pub;
+
+static bool leakage_changed(unsigned long nowMs) {
+#if defined(ENABLE_MODBUS_MASTER) && defined(ENABLE_LEAKAGE_MD0630)
+    const LeakageModel& m = get_leakage_model();
+#else
+    LeakageModel m;  // no leakage sensor configured - always defaults, never "changed"
+#endif
+    if (!leakage_pub.seeded) return true;
+    if (nowMs - leakage_pub.last_publish_ms < MQTT_LEAKAGE_MIN_INTERVAL_MS) return false;
+
+    if (m.acSinusoidal.inFault != leakage_pub.last_ac_sin_fault) return true;
+    if (m.acPulsating.inFault  != leakage_pub.last_ac_pulse_fault) return true;
+    if (fabsf(m.acSinusoidal.value_mA - leakage_pub.last_ac_sin_ma) > MQTT_LEAKAGE_DELTA_MA) return true;
+    if (fabsf(m.acPulsating.value_mA  - leakage_pub.last_ac_pulse_ma) > MQTT_LEAKAGE_DELTA_MA) return true;
+    return false;
+}
+
+static void leakage_publish_mark(unsigned long nowMs) {
+#if defined(ENABLE_MODBUS_MASTER) && defined(ENABLE_LEAKAGE_MD0630)
+    const LeakageModel& m = get_leakage_model();
+#else
+    LeakageModel m;
+#endif
+    leakage_pub.last_ac_sin_ma     = m.acSinusoidal.value_mA;
+    leakage_pub.last_ac_pulse_ma   = m.acPulsating.value_mA;
+    leakage_pub.last_ac_sin_fault  = m.acSinusoidal.inFault;
+    leakage_pub.last_ac_pulse_fault = m.acPulsating.inFault;
+    leakage_pub.last_publish_ms    = nowMs;
+    leakage_pub.seeded             = true;
+}
+
 void loop_mqtt() {
   uint32_t loop_timestamp = utc_now();
   const unsigned long nowMs = millis();
@@ -1223,13 +1461,21 @@ void loop_mqtt() {
       #endif
       }
 
-      // publish real time subpanel cabinet environmetals such as temp/pressure/humid/  tamper and 
+      // publish real time subpanel cabinet environmetals such as temp/pressure/humid/  tamper and
       // TODO integrate shock and  loud noise and possily street pole image snapsot on demand from mqtt command
-      if (publish_due(lastEnvMs, MQTTPublish_env_rate)) {
+      // Heartbeat (now 5 min, config.cpp) covers the quiet case; env_changed()
+      // publishes sooner on a door/connectivity transition or a temp/humidity
+      // move past its deadband - same heartbeat-or-changed shape as the
+      // per-meter publishing below.
+      {
+      const bool env_heartbeat = publish_due(lastEnvMs, MQTTPublish_env_rate);
+      if (env_heartbeat || env_changed(nowMs)) {
       mqtt_publish_EMS_ENV(loop_timestamp);
+      env_publish_mark(nowMs);
       #ifdef ENABLE_DEBUG
-      Serial.println("Published subpanel environmental data");
+      Serial.printf("Published subpanel environmental data (%s)\n", env_heartbeat ? "heartbeat" : "changed");
       #endif
+      }
       }
 
       if (publish_due(lastStatusMs, MQTTPublish_env_rate)) {
@@ -1272,12 +1518,19 @@ void loop_mqtt() {
        Serial.println("Published EMS per Phase Totalizers");
       #endif
       }
-       //next is publish EMS per phase Leakage , TODO adpative rate: if leakage is non zero or leakage fault or leakage changed
-      if (publish_due(lastLeakageMs, MQTTPublish_leakage_rate)) {
+       //next is publish EMS per phase Leakage - heartbeat slowed to 15 min
+       //(config.cpp) 18 Dec 2026; leakage_changed() below is the adaptive-rate
+       //TODO this used to be - publishes sooner on a fault transition or the
+       //mA deadband moving, same heartbeat-or-changed shape as subpanel_ENV above.
+      {
+      const bool leakage_heartbeat = publish_due(lastLeakageMs, MQTTPublish_leakage_rate);
+      if (leakage_heartbeat || leakage_changed(nowMs)) {
       mqtt_publish_Leakage("", readings[0]);
+      leakage_publish_mark(nowMs);
       #ifdef ENABLE_DEBUG
-      Serial.println("Published per phase leakage");
+      Serial.printf("Published per phase leakage (%s)\n", leakage_heartbeat ? "heartbeat" : "changed");
       #endif
+      }
       }
 
       //next is publish EMS per phase Harmonics , TODO adpative rate: if leakage is non zero or leakage fault or leakage changed

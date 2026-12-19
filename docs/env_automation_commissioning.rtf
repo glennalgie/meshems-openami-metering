@@ -1,0 +1,65 @@
+{\rtf1\ansi\ansicpg1252\deff0\deflang1033
+{\fonttbl{\f0\froman\fcharset0 Times New Roman;}{\f1\fmodern\fcharset0 Consolas;}}
+{\colortbl;\red20\green20\blue20;\red12\green90\blue110;\red100\green100\blue100;}
+\paperw12240\paperh15840\margl1440\margr1440\margt1260\margb1260
+\pard\cf1\f0\fs22
+
+\pard\sa40\cf1\f0\fs36\b EMS Environmental SSR Automation\par
+\pard\sa200\cf3\f0\fs22\i OpenAMI Metering Firmware -- cold / heat / humidity triggered relays, driven by the SHT20 Modbus sensor\i0\par
+\pard\sa240\cf2\f0\fs20 ------------------------------------------------------------------------\par
+
+\pard\sa200\cf1\f0\fs22 This automation watches one SHT20 temperature/humidity reading and independently fires up to three I2C SSR relays: a \b cold\b0  trigger (below threshold), a \b heat\b0  trigger (above threshold), and a \b humid\b0  trigger (above threshold). Each has its own hysteresis band so a relay does not chatter right at the setpoint. Code lives in {\f1\fs20 env_automation.h/.cpp}, gated entirely by {\f1\fs20 ENABLE_RELAYS}.\par
+
+\pard\sa80\cf2\f0\fs26\b Sequence Flow\par
+\pard\sa200\cf3\f0\fs20\i Actors: SHT20 sensor (RS-485) -- poll_thermostats() [modbus_master.cpp] -- enforce_env_automation() [env_automation.cpp] -- I2C SSR bank / PCF8574 [i2c_ssr_bank.cpp] -- MQTT (operator + subpanel_ENV)\i0\par
+
+\pard\sa60\cf1\f0\fs22\b Phase 1 -- one-time configuration (sent whenever a threshold changes)\b0\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 1.\tab Operator -> MQTT cmd on {\f1\fs20 openami/<device_id>/cmd}: {\f1\fs20 \{"cmd":"env_relay","trigger":"cold","threshold_c":5.0,"hysteresis_c":1.5,"relay":12\}} (same shape for "heat" and "humid").\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 2.\tab MQTT -> Firmware: {\f1\fs20 subscriber_callback()} matches "env_relay" and dispatches to {\f1\fs20 cmd_env_relay()} [mqtt_client.cpp].\par
+\pard\li720\fi-420\sa160\cf1\f0\fs22 3.\tab {\f1\fs20 cmd_env_relay()} -> {\f1\fs20 set_env_automation_rule()}: the rule's trigger, hysteresis and mated relay id are updated. Latched active/open-closed state is preserved across the edit.\par
+
+\pard\sa60\cf1\f0\fs22\b Phase 2 -- repeating loop (every successful SHT20 poll, approx. 1 s cycle)\b0\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 4.\tab {\f1\fs20 poll_thermostats()} -> SHT20 sensor: Modbus FC03 read of the temperature + humidity holding registers.\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 5.\tab SHT20 sensor -> {\f1\fs20 poll_thermostats()}: raw temperature/humidity response.\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 6.\tab {\f1\fs20 poll_thermostats()} -> {\f1\fs20 enforce_env_automation(temp_c, humidity_pct)} [env_automation.cpp].\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 7.\tab {\f1\fs20 enforce_env_automation()} -> {\f1\fs20 apply_cold()} / {\f1\fs20 apply_heat()} / {\f1\fs20 apply_humid()}: each compares the reading against its own trigger +/- hysteresis.\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 8.\tab [Only on a threshold crossing] {\f1\fs20 apply_*()} -> {\f1\fs20 set_i2c_ssr_channel(relay, closed)} [i2c_ssr_bank.cpp].\par
+\pard\li720\fi-420\sa160\cf1\f0\fs22 9.\tab I2C SSR bank -> {\f1\fs20 apply_*()}: I2C write acknowledged, PCF8574 shadow register updated, and the trigger's {\f1\fs20 *_active} flag is latched true/false.\par
+
+\pard\sa60\cf1\f0\fs22\b Phase 3 -- feedback (every subpanel_ENV publish: 5 min heartbeat, sooner on change)\b0\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 10.\tab {\f1\fs20 mqtt_publish_EMS_ENV()} -> MQTT {\f1\fs20 subpanel_ENV}: {\f1\fs20 cold_trigger_c/cold_relay/cold_active} (and the heat/humid equivalents).\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 11.\tab MQTT -> Operator: current automation state is visible on the broker without needing the serial monitor.\par
+
+\page
+
+\pard\sa80\cf2\f0\fs26\b Commissioning -- Build-Time\par
+\pard\sa160\cf3\f0\fs20\i Compiled into the firmware image, wired up once, flashed\i0\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 1.\tab Uncomment {\f1\fs20 -DENABLE_RELAYS} in {\f1\fs20 platformio.ini}. This is the single gate: {\f1\fs20 env_automation.cpp}, {\f1\fs20 i2c_ssr_bank.cpp} and {\f1\fs20 relay.cpp} compile to nothing when it is off.\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 2.\tab Check {\f1\fs20 I2C_SSR_SDA_GPIO} / {\f1\fs20 I2C_SSR_SCL_GPIO} and the PCF8574 board address(es) ({\f1\fs20 PCF8574_I2C_ADDR_0}/{\f1\fs20 _1}) in {\f1\fs20 pins.h} against the physical harness.\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 3.\tab Confirm the SHT20's RS-485 address, {\f1\fs20 THERMOSTAT_1_ADDR}, matches the physical sensor -- this one reading is the automation's only input.\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 4.\tab Pick which SSR channel is "mated" to each trigger. Channels 0-9 default to {\f1\fs20 tenant_disconnect} ({\f1\fs20 SSR_TENANT_RELAY_COUNT}); use an accessory channel above that unless deliberately repurposing a tenant one.\par
+\pard\li720\fi-420\sa200\cf1\f0\fs22 5.\tab Flash: {\f1\fs20 pio run -t upload}. {\f1\fs20 setup_env_automation()} resets all three triggers to disabled on every boot -- nothing fires until the run-time configuration below is sent.\par
+
+\pard\sa80\cf2\f0\fs26\b Configuration -- Run-Time\par
+\pard\sa160\cf3\f0\fs20\i No reflash -- one MQTT command per trigger\i0\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 1.\tab Publish to {\f1\fs20 openami/<device_id>/cmd}:\par
+\pard\li1080\sa160\cf1\f1\fs20 \{"cmd":"env_relay","trigger":"cold",\line "threshold_c":5.0,"hysteresis_c":1.5,"relay":12\}\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 2.\tab Same shape for "heat" ({\f1\fs20 threshold_c}/{\f1\fs20 hysteresis_c}) and "humid" ({\f1\fs20 threshold_pct}/{\f1\fs20 hysteresis_pct}, default hysteresis 15%).\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 3.\tab Serial monitor echoes one confirmation line immediately: {\f1\fs20 env_relay rules: cold trigger=5.0C ... heat ... humid ...}\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 4.\tab On the wire, {\f1\fs20 subpanel_ENV} now carries {\f1\fs20 cold_trigger_c}/{\f1\fs20 cold_relay}/{\f1\fs20 cold_active} (and the heat/humid equivalents) -- {\f1\fs20 *_active} flips live as the reading crosses the threshold.\par
+\pard\li720\fi-420\sa120\cf1\f0\fs22 5.\tab Disable a trigger without losing its relay assignment:\par
+\pard\li1080\sa200\cf1\f1\fs20 \{"cmd":"env_relay","trigger":"heat","enabled":false\}\par
+
+\pard\box\brdrs\brdrw15\brsp80\sa200\cf1\f0\fs20\b Known limitation: \b0 run-time configuration lives in RAM only -- {\f1\fs20 EnvAutomationRule} is a static in {\f1\fs20 env_automation.cpp} with no {\f1\fs20 config.json} load path yet. A reboot clears every trigger back to disabled, so the run-time steps above must be re-sent after every reboot until a persisted-config path is added.\par
+\pard\sa0\cf1\f0\fs22
+
+\pard\sa80\cf2\f0\fs22\b Quick Reference\par
+\pard\sa40\cf1\f1\fs20\tx3200\tx5200 Feature gate\tab ENABLE_RELAYS\tab off\par
+\pard\sa40\cf1\f1\fs20\tx3200\tx5200 Cold hysteresis\tab cold_hysteresis_c\tab 1.5 C\par
+\pard\sa40\cf1\f1\fs20\tx3200\tx5200 Heat hysteresis\tab heat_hysteresis_c\tab 1.5 C\par
+\pard\sa40\cf1\f1\fs20\tx3200\tx5200 Humidity hysteresis\tab humid_hysteresis_pct\tab 15 pct\par
+\pard\sa40\cf1\f1\fs20\tx3200\tx5200 Disabled state\tab *_trigger = NAN\tab all 3, at boot\par
+\pard\sa200\cf1\f1\fs20\tx3200\tx5200 No relay assigned\tab *_relay = 0xFF\tab all 3, at boot\par
+
+\pard\sa0\cf3\f0\fs18\i Source: env_automation.h/.cpp, modbus_master.cpp, mqtt_client.cpp (cmd_env_relay), platformio.ini, pins.h.\i0\par
+}

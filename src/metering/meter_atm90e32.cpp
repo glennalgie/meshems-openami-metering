@@ -148,7 +148,7 @@ static bool begin_with_gain_retry(ATM90E32 &ic, const char* icLabel, int board, 
         ic.begin(cs, ATM90E32_LINE_FREQ, ATM90E32_PGA_GAIN,
                  cal->ugain, cal->igainA, cal->igainB, cal->igainC);
         bool written = ic.LastGainWritten();
-        Serial.printf("circuitsetup_6ch %d %s begin attempt %d/%d: gain write written=%s\n",
+        Serial.printf("circuitsetup_6ch board %d %s begin attempt %d/%d: gain write written=%s\n",
                       board, icLabel, attempt, kMaxGainAttempts, written ? "true" : "false");
         if (written) {
             return true;
@@ -156,7 +156,7 @@ static bool begin_with_gain_retry(ATM90E32 &ic, const char* icLabel, int board, 
         gain_write_attempt_failures++;
     }
     gain_write_final_failures++;
-    Serial.printf("circuitsetup_6ch %d %s: gain write FAILED after %d attempts - this IC may be running the wrong voltage/current gain\n",
+    Serial.printf("circuitsetup_6ch board %d %s: gain write FAILED after %d attempts - this IC may be running the wrong voltage/current gain\n",
                   board, icLabel, kMaxGainAttempts);
     return false;
 }
@@ -185,13 +185,13 @@ static bool begin_with_gain_retry_rounds(ATM90E32 &ic, const char* icLabel, int 
             return true;
         }
         if (round < kRounds) {
-            Serial.printf("circuitsetup_6ch %d %s: round %d/%d (3 attempts) failed, starting round %d\n",
+            Serial.printf("circuitsetup_6ch board %d %s: round %d/%d (3 attempts) failed, starting round %d\n",
                           board, icLabel, round, kRounds, round + 1);
             delay(50);
         }
     }
     ic_suspect[icIndex] = true;
-    Serial.printf("circuitsetup_6ch %d %s: SUSPECT METERING IC - failed to initialize after %d rounds x 3 attempts (%d total) - check this specific chip/CS line's wiring and solder joints\n",
+    Serial.printf("circuitsetup_6ch board %d %s: SUSPECT METERING IC - failed to initialize after %d rounds x 3 attempts (%d total) - check this specific chip/CS line's wiring and solder joints\n",
                   board, icLabel, kRounds, kRounds * 3);
     return false;
 }
@@ -217,10 +217,10 @@ static void log_atm90e32_diagnostic_report() {
     for (int board = 0; board < activeBoards; board++) {
         const int ic_a = board * 2;
         const int ic_b = board * 2 + 1;
-        Serial.printf("  circuitsetup_6ch %d ATM90E32_IC1 (CS=GPIO%d, CT%d-%d): %s\n",
+        Serial.printf("  circuitsetup_6ch board %d ATM90E32_IC1 (CS=GPIO%d, CT%d-%d): %s\n",
                       board, CS1[board], board * 6 + 1, board * 6 + 3,
                       ic_suspect[ic_a] ? "SUSPECT - repeated init failure" : "ok");
-        Serial.printf("  circuitsetup_6ch %d ATM90E32_IC2 (CS=GPIO%d, CT%d-%d): %s\n",
+        Serial.printf("  circuitsetup_6ch board %d ATM90E32_IC2 (CS=GPIO%d, CT%d-%d): %s\n",
                       board, CS2[board], board * 6 + 4, board * 6 + 6,
                       ic_suspect[ic_b] ? "SUSPECT - repeated init failure" : "ok");
         if (ic_suspect[ic_a]) suspectCount++;
@@ -326,7 +326,7 @@ void setup_atm90e32() {
         // isolates whether IC1 is already wrong right after its own begin()
         // (points at IC1 itself) vs. only going wrong once IC2's begin()
         // runs next (points at cross-IC interference on the shared bus).
-        Serial.printf("circuitsetup_6ch %d ATM90E32_IC1 readback (before IC2 begin()): ugain=%.0f igainA/B/C=%.0f/%.0f/%.0f (requested ugain=%u igain=%u/%u/%u)\n",
+        Serial.printf("circuitsetup_6ch board %d ATM90E32_IC1 readback (before IC2 begin()): ugain=%.0f igainA/B/C=%.0f/%.0f/%.0f (requested ugain=%u igain=%u/%u/%u)\n",
                       i,
                       ic1[i].GetValueRegister(UgainA), ic1[i].GetValueRegister(IgainA),
                       ic1[i].GetValueRegister(IgainB), ic1[i].GetValueRegister(IgainC),
@@ -336,7 +336,7 @@ void setup_atm90e32() {
         // IC2 handles CT4/CT5/CT6 with a second voltage reference on Phase A.
         begin_with_gain_retry_rounds(ic2[i], "ATM90E32_IC2", i, CS2[i], cal_b, ic_b);
 
-        Serial.printf("SETUP: circuitsetup_6ch %d  CS1=%d vt=%s ugain=%u ct=%s igain=%u/%u/%u  CS2=%d vt=%s ugain=%u ct=%s igain=%u/%u/%u\n",
+        Serial.printf("SETUP: circuitsetup_6ch board %d  CS1=%d vt=%s ugain=%u ct=%s igain=%u/%u/%u  CS2=%d vt=%s ugain=%u ct=%s igain=%u/%u/%u\n",
                       i,
                       CS1[i], cal_a->voltageTransformerName, cal_a->ugain, cal_a->currentTransformerName, cal_a->igainA, cal_a->igainB, cal_a->igainC,
                       CS2[i], cal_b->voltageTransformerName, cal_b->ugain, cal_b->currentTransformerName, cal_b->igainA, cal_b->igainB, cal_b->igainC);
@@ -351,12 +351,12 @@ void setup_atm90e32() {
         begin_with_gain_retry_rounds(ic1[i], "ATM90E32_IC1 (final re-apply after IC2)", i, CS1[i], cal_a, ic_a);
 
         #ifdef ENABLE_DEBUG
-        Serial.printf("circuitsetup_6ch %d ATM90E32_IC1 readback (after final re-apply): ugain=%.0f igainA/B/C=%.0f/%.0f/%.0f (requested ugain=%u igain=%u/%u/%u)\n",
+        Serial.printf("circuitsetup_6ch board %d ATM90E32_IC1 readback (after final re-apply): ugain=%.0f igainA/B/C=%.0f/%.0f/%.0f (requested ugain=%u igain=%u/%u/%u)\n",
                       i,
                       ic1[i].GetValueRegister(UgainA), ic1[i].GetValueRegister(IgainA),
                       ic1[i].GetValueRegister(IgainB), ic1[i].GetValueRegister(IgainC),
                       cal_a->ugain, cal_a->igainA, cal_a->igainB, cal_a->igainC);
-        Serial.printf("circuitsetup_6ch %d ATM90E32_IC2 readback: ugain=%.0f igainA/B/C=%.0f/%.0f/%.0f (requested ugain=%u igain=%u/%u/%u)\n",
+        Serial.printf("circuitsetup_6ch board %d ATM90E32_IC2 readback: ugain=%.0f igainA/B/C=%.0f/%.0f/%.0f (requested ugain=%u igain=%u/%u/%u)\n",
                       i,
                       ic2[i].GetValueRegister(UgainA), ic2[i].GetValueRegister(IgainA),
                       ic2[i].GetValueRegister(IgainB), ic2[i].GetValueRegister(IgainC),
@@ -686,44 +686,71 @@ void poll_atm90e32() {
         }
 
         #ifdef ENABLE_DEBUG
-        Serial.printf("circuitsetup_6ch %d: V1=%.1fV freq=%.2fHz temp ATM90E32_IC1=%.1fC ATM90E32_IC2=%.1fC\n",
+        Serial.printf("circuitsetup_6ch board %d: V1=%.1fV freq=%.2fHz temp IC1=%.1fC IC2=%.1fC\n",
                       board, voltage[0], freq, ic_temp[ic_a], ic_temp[ic_b]);
-        {
-            char flags[128];
-            for (int half = 0; half < 2; half++) {
-                const ATM90E32IcStatus &st = ic_status[board * 2 + half];
-                ATM90E32Status::decodeSysStatus0(st.sys0, flags, sizeof(flags));
-                Serial.printf("  ATM90E32_IC%d SysStatus0 : %s\n", half + 1, flags);
-                ATM90E32Status::decodeSysStatus1(st.sys1, flags, sizeof(flags));
-                Serial.printf("  ATM90E32_IC%d SysStatus1 : %s\n", half + 1, flags);
-                ATM90E32Status::decodeMeterStatus0(st.meter0, flags, sizeof(flags));
-                Serial.printf("  ATM90E32_IC%d MeterStat0 : %s\n", half + 1, flags);
-                ATM90E32Status::decodeMeterStatus1(st.meter1, flags, sizeof(flags));
-                Serial.printf("  ATM90E32_IC%d MeterStat1 : %s\n", half + 1, flags);
-            }
-        }
+        // Per-IC: that IC's own 4 status lines immediately followed by its
+        // own 3 meter lines - interleaved this way (not all-status-then-
+        // all-meters) 18 Dec 2026 so each IC's health and its own channels
+        // read together as one block, not split across the board. "meter%d"
+        // is 0-based (board*6 + channel, no +1) - adjusted 18 Dec 2026 to
+        // match mqtt_client.cpp's "meter_0".."meter_17" MQTT topic numbering
+        // (meterid/meter_id, both 0-based) instead of the former "CS%d"
+        // label's 1-based counting, so the same channel reads the same
+        // number in the serial log and on the wire. IC1/IC2 are bare here
+        // (no ATM90E32_ prefix) to keep these
+        // now-frequent lines short; the setup-time wiring/calibration lines
+        // (setup_atm90e32()) keep the fuller ATM90E32_IC1/IC2 label since
+        // those print once per boot, not once per poll per board.
         float board_total_active_w = 0.0f;
         float board_total_apparent_va = 0.0f;
         float board_pf_sum = 0.0f;
-        for (int ch = 0; ch < 6; ch++) {
-            Serial.printf("  CS%d: %.1fV  %.3fA  %.2fW  %.2fVA  PF=%.3f  Imp=%.4fkWh  Exp=%.4fkWh\n",
-                          base + ch + 1,
-                          readings[base + ch].voltage,
-                          readings[base + ch].current,
-                          readings[base + ch].active_power * 1000.0f,
-                          readings[base + ch].apparent_power * 1000.0f,
-                          readings[base + ch].power_factor,
-                          readings[base + ch].import_energy,
-                          readings[base + ch].export_energy);
-            board_total_active_w += readings[base + ch].active_power * 1000.0f;
-            board_total_apparent_va += readings[base + ch].apparent_power * 1000.0f;
-            board_pf_sum += readings[base + ch].power_factor;
+        // Separate from board_pf_sum above (which the summary board line
+        // below still averages over all 6 channels unconditionally) - the
+        // TOTAL line's avgPF excludes near-zero-current channels (< 0.1A,
+        // i.e. no real load) since an unloaded ATM90E32 channel's PF reading
+        // is noise, not a meaningful power factor, and including it skews
+        // the board average low.
+        float board_pf_sum_loaded = 0.0f;
+        int board_pf_loaded_count = 0;
+        const float kMinCurrentForPfAvg = 0.1f;
+        char flags[128];
+        for (int half = 0; half < 2; half++) {
+            const ATM90E32IcStatus &st = ic_status[board * 2 + half];
+            ATM90E32Status::decodeSysStatus0(st.sys0, flags, sizeof(flags));
+            Serial.printf("IC%d SysStatus0 : %s\n", half + 1, flags);
+            ATM90E32Status::decodeSysStatus1(st.sys1, flags, sizeof(flags));
+            Serial.printf("IC%d SysStatus1 : %s\n", half + 1, flags);
+            ATM90E32Status::decodeMeterStatus0(st.meter0, flags, sizeof(flags));
+            Serial.printf("IC%d MeterStat0 : %s\n", half + 1, flags);
+            ATM90E32Status::decodeMeterStatus1(st.meter1, flags, sizeof(flags));
+            Serial.printf("IC%d MeterStat1 : %s\n", half + 1, flags);
+
+            for (int ch = half * 3; ch < half * 3 + 3; ch++) {
+                Serial.printf("meter%d: %.1fV  %.3fA  %.2fW  %.2fVA  PF=%.3f  Imp=%.4fkWh  Exp=%.4fkWh\n",
+                              base + ch,
+                              readings[base + ch].voltage,
+                              readings[base + ch].current,
+                              readings[base + ch].active_power * 1000.0f,
+                              readings[base + ch].apparent_power * 1000.0f,
+                              readings[base + ch].power_factor,
+                              readings[base + ch].import_energy,
+                              readings[base + ch].export_energy);
+                board_total_active_w += readings[base + ch].active_power * 1000.0f;
+                board_total_apparent_va += readings[base + ch].apparent_power * 1000.0f;
+                board_pf_sum += readings[base + ch].power_factor;
+                if (fabsf(readings[base + ch].current) >= kMinCurrentForPfAvg) {
+                    board_pf_sum_loaded += readings[base + ch].power_factor;
+                    board_pf_loaded_count++;
+                }
+            }
         }
         // Reactive power is always 0 on this chip (see readings[].reactive_power
         // above) so, unlike DTM-EMS's EPEM/ATM90E36 "TotalP/TotalQ/TotalS" line,
         // there is no TotalQ worth printing here.
-        Serial.printf("  circuitsetup_6ch %d TOTAL: %.1fW  %.1fVA  avgPF=%.3f\n",
-                      board, board_total_active_w, board_total_apparent_va, board_pf_sum / 6.0f);
+        Serial.printf("circuitsetup_6ch board %d TOTAL: %.1fW  %.1fVA  avgPF=%.3f for %d meters\n",
+                      board, board_total_active_w, board_total_apparent_va,
+                      board_pf_loaded_count > 0 ? (board_pf_sum_loaded / board_pf_loaded_count) : 0.0f,
+                      board_pf_loaded_count);
         // Compact one-line summary, same purpose as DTM-EMS's "EPEM SUMMARY"
         // line - a quick-glance read without scrolling back through the 6
         // per-channel lines above.
