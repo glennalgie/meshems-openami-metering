@@ -674,7 +674,12 @@ void poll_atm90e32() {
             readings[base + ch].apparent_power = apparent_power[ch] / 1000.0f;
             readings[base + ch].power_factor   = power_factor[ch];
             readings[base + ch].frequency      = freq;
-            readings[base + ch].phase          = (int8_t)(ch % 3);
+            // Default wiring is 1 phase per 6-channel board, not 1 phase per
+            // channel: board 0 -> phase A (black), board 1 -> phase B (red),
+            // board 2 -> phase C (blue) - every channel on a board shares
+            // that board's single AC voltage reference unless the solder
+            // traces documented above (per-IC independent VT) are cut.
+            readings[base + ch].phase          = (int8_t)(board % 3);
             // Energy already in kWh (division done in double above).
             readings[base + ch].import_energy  = import_energy_kwh[ch];
             readings[base + ch].export_energy  = export_energy_kwh[ch];

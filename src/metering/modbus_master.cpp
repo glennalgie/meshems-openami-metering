@@ -28,6 +28,7 @@
 #include <core/data_model.h>
 #include <core/config.h>
 #include <metering/ems_env_model.h>
+#include <metering/energy_accumulator.h>
 #include <math.h>
 
 // --------------------------------------------------------------------------
@@ -434,6 +435,12 @@ void poll_energy_meters() {
     ddsu666_3.poll();
     update();
 #endif
+    // Backend-agnostic: readings[] is fresh for all configured meters at
+    // this point regardless of which branch above ran. Integrates this
+    // cycle's elapsed time into TotAh/TotVarhImport-Export/Tot15mWh-HrWh-DayWh
+    // (energy_accumulator.h) - fields the meter hardware itself never
+    // provides.
+    accumulate_meter_energy(readings, MODBUS_NUM_METERS);
 }
 
 /**

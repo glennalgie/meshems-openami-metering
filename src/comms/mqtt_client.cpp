@@ -122,6 +122,7 @@ last_bandwidth_report_time  time in secs since last report
   #include <hw/env_automation.h>
 #endif
 #include <metering/sunspec_model_11.h>
+#include <metering/energy_accumulator.h>
 #include <metering/ems_env_model.h>
 #include <time_utils.h>
 //#include "modbus_devices.h"             // added by Kevin - future use
@@ -366,7 +367,19 @@ void mqtt_publish_EMS_3Ph(const PowerData readings[], int count) {
   mqtt_publish_json("subpanel_3Ph", &jsonDoc);
 }
 
-void mqtt_publish_Meter(int meterId, const PowerData& meterData) { 
+// Default wiring: 1 phase per CircuitSetup 6-channel board, not 1 phase per
+// channel - board 0 -> phase A (black), board 1 -> phase B (red), board 2 ->
+// phase C (blue) (see readings[].phase, set in meter_atm90e32.cpp). phaseIndex
+// is 0/1/2; out-of-range falls back to "A_black" rather than indexing OOB.
+static const char* phase_color_label(int phaseIndex) {
+  switch (phaseIndex) {
+    case 1: return "B_red";
+    case 2: return "C_blue";
+    default: return "A_black";
+  }
+}
+
+void mqtt_publish_Meter(int meterId, const PowerData& meterData) {
   SunSpecModel11 sunSpecData;
   // publish Model 11  SUnspec schema here for per tenant single phase
   // For now assume phase A. This can be extended to put the meter readings in the
@@ -379,6 +392,20 @@ void mqtt_publish_Meter(int meterId, const PowerData& meterData) {
   sunSpecData.PhW = meterData.active_power * 1000;
   sunSpecData.TotWhImport = meterData.import_energy * 1000;
   sunSpecData.TotWhExport = meterData.export_energy * 1000;
+  // TotAh/TotVarhImport-Export (lifetime) and Tot15mWh/TotHrWh/TotDayWh
+  // (current rolling window) - software-accumulated, see energy_accumulator.h.
+  // RAM-only: all reset to 0 on reboot, unlike TotWhImport/Export above
+  // which come from the ATM90E32's own energy registers.
+  const ChannelEnergyAccum& energyAccum = get_channel_energy_accum(meterId);
+  sunSpecData.TotAh = energyAccum.ah;
+  sunSpecData.TotVarhImport = energyAccum.varh_import;
+  sunSpecData.TotVarhExport = energyAccum.varh_export;
+  sunSpecData.Tot15mWhImport = energyAccum.wh_15m_import;
+  sunSpecData.Tot15mWhExport = energyAccum.wh_15m_export;
+  sunSpecData.TotHrWhImport = energyAccum.wh_hr_import;
+  sunSpecData.TotHrWhExport = energyAccum.wh_hr_export;
+  sunSpecData.TotDayWhImport = energyAccum.wh_day_import;
+  sunSpecData.TotDayWhExport = energyAccum.wh_day_export;
   sunSpecData.Hz = meterData.frequency;
   sunSpecData.PF  = meterData.power_factor;
   // Assign apparent and reactive power to their correct SunSpec fields.
@@ -396,7 +423,7 @@ void mqtt_publish_Meter(int meterId, const PowerData& meterData) {
   jsonDoc["timestamp"] = timestamp;
   jsonDoc["meter_id"] = meterId;
   jsonDoc["phase"] = phaseIndex + 1;
-  jsonDoc["phase_label"] = (phaseIndex == 0) ? "A" : ((phaseIndex == 1) ? "B" : "C");
+  jsonDoc["phase_label"] = phase_color_label(phaseIndex);
   // Totals, then details, then SSR items - sunSpecData.toJson() writes totals
   // (TotWhImport..TotDayWhExport) before details (Hz/PhA/PhV/PhW/VA/Var/PF),
   // so calling it here (ahead of the SSR block below) gives the whole
@@ -653,8 +680,11 @@ void mqtt_publish_CircuitSetup(long timestamp) {
   for (int meterId = 0; meterId < MODBUS_NUM_METERS; meterId++) {
     JsonObject meter = meters.add<JsonObject>();
     meter["meter_id"] = meterId;
-    meter["phase"] = (meterId % 3) + 1;
-    meter["phase_label"] = (meterId % 3 == 0) ? "A" : ((meterId % 3 == 1) ? "B" : "C");
+    // 1 phase per 6-channel board (meterId / 6), not 1 phase per channel -
+    // see phase_color_label()'s doc comment.
+    const int boardPhaseIndex = (meterId / 6) % 3;
+    meter["phase"] = boardPhaseIndex + 1;
+    meter["phase_label"] = phase_color_label(boardPhaseIndex);
     meter["ct_channel"] = meterId;
   }
   mqtt_publish_json("subpanel_circuitsetup", &jsonDoc);
