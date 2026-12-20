@@ -50,9 +50,13 @@ struct SunSpecModel11 { // used for single phase per tenant meter reports - bill
         // remaining real-time details - matches the order the caller
         // (mqtt_publish_Meter(), mqtt_client.cpp) now assembles the rest of
         // the meter_x payload in: identity, totals, details, then SSR items.
-        // Phase itself is NOT written here - mqtt_publish_Meter() already
-        // sets jsonDoc["Phase"] earlier in the payload; writing it again
-        // here under the same key was duplicate information on the wire.
+        // Phase itself is NOT written here - mqtt_publish_Meter() pre-seeds
+        // doc["model_id"]/doc["length"] before calling toJson() specifically
+        // so it can insert doc["Phase"] right after length (19 Dec 2026),
+        // then this function's own model_id/length assignments below are
+        // harmless in-place rewrites of the same keys/values, not new
+        // entries. Writing Phase again here under the same key would be
+        // duplicate information on the wire.
         doc["model_id"] = model_id;
         doc["length"] = length;
         doc["Hz"] = Hz;

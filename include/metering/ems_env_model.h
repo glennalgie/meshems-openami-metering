@@ -39,6 +39,7 @@ struct EMS_ENV_Model {
     float longitude_deg = 0.0;     // GPS longitude in decimal degrees
     float altitude_m = 0.0;        // Altitude in meters above sea level
     char location_text[50] = "North_Pole";  // default EMS for Santa Claus toy factory energy controller HO HO HO
+    char feeder_id[16] = "";
     // Internal cache timestamps
     unsigned long last_modbus_update_ms = 0;
     unsigned long last_gpio_update_ms = 0;
@@ -68,9 +69,10 @@ struct EMS_ENV_Model {
         longitude_deg = 0.0;
         altitude_m = 0.0;
         strncpy(location_text, "Unknown Location", sizeof(location_text));
+        feeder_id[0] = '\0';
         last_modbus_update_ms = 0;
         last_gpio_update_ms = 0;
-       
+
     }
     // friendly location info
     void setLocationText(const char* loc) {
@@ -78,11 +80,17 @@ struct EMS_ENV_Model {
         location_text[sizeof(location_text) - 1] = '\0';
     }
 
+    void setFeederId(const char* id) {
+        strncpy(feeder_id, id, sizeof(feeder_id) - 1);
+        feeder_id[sizeof(feeder_id) - 1] = '\0';
+    }
+
     // JSON export for MQTT
     void toJson(JsonDocument& doc) const {
         doc["model_id"] = model_id;
         doc["length"] = length;
         doc["location_text"] = location_text;
+        doc["feeder_id"] = feeder_id;
         doc["latitude_deg"] = latitude_deg;
         doc["longitude_deg"] = longitude_deg;
         doc["altitude_m"] = altitude_m;
@@ -104,6 +112,7 @@ struct EMS_ENV_Model {
     void print(Stream& stream = Serial) const {
         stream.println(F("EMS Environmental Conditions"));
         stream.print(F("Location Text: ")); stream.println(location_text);
+        stream.print(F("Feeder ID: ")); stream.println(feeder_id[0] ? feeder_id : "(unconfigured)");
         stream.print(F("Latitude (deg): ")); stream.println(latitude_deg);
         stream.print(F("Longitude (deg): ")); stream.println(longitude_deg);
         stream.print(F("Altitude (m): ")); stream.println(altitude_m);

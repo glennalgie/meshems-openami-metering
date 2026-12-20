@@ -104,6 +104,7 @@ last_bandwidth_report_time  time in secs since last report
 #endif
 #include <core/data_model.h>
 #include <core/config.h>
+#include <core/service_mode.h>
 #include <ArduinoJson.h>
 #ifdef ENABLE_MODBUS_MASTER
   #include <metering/modbus_master.h>
@@ -160,6 +161,7 @@ static char mqtt_data[128] = "";
 static int mqtt_connection_error_count = 0;
 String topic_device;          // StreetPoleEMS globally unique device topic (publish/subscribe under here)
 String topic_cmd;             // command topic (for 'southbound' commands)
+String topic_dtm_lvfeeder_wildcard;
 
 // Function prototype for mqtt_publish_json
 void mqtt_publish_json(const char* subtopic, const JsonDocument* payload);
@@ -167,6 +169,7 @@ void mqtt_publish_retained_value(const char* subtopic, const char* payload);  //
 void mqtt_publish_retained_value(const char* subtopic, const char* payload);
 void mqtt_clear_retained_value(const char* subtopic);
 void mqtt_publish_openami_status(const char* status);
+void mqtt_publish_state_feeder(bool connected, const char* feeder_id);
 
 void generateTopics() {
   // Generate device topic: MQTT_TOPIC/device_id/
@@ -179,6 +182,9 @@ void generateTopics() {
   // Generate command topic: MQTT_TOPIC/device_id/cmd
   topic_cmd = topic_device;
   topic_cmd.concat("cmd");
+
+  topic_dtm_lvfeeder_wildcard = DTM_EMS_TOPIC_ROOT;
+  topic_dtm_lvfeeder_wildcard.concat("/+/dtmami/lvfeeder");
 }
 
 // -------------------------------------------------------------------
@@ -240,7 +246,7 @@ boolean mqtt_connect()
     return false;
   }
 
-  const char* disconnectedPayload = "{\"schema\":\"status_v1\",\"status\":\"disconnected\",\"ts\":0,\"fw\":\"" OPENAMI_FW_VERSION "\",\"ems_status\":0,\"uptime_s\":0,\"ems_config\":0,\"ems_error\":0,\"ems_temp\":0,\"ems_tamper\":0,\"mqtt_connected\":false}";
+  const char* disconnectedPayload = "{\"schema\":\"status_v1\",\"status\":\"disconnected\",\"ts\":0,\"fw\":\"" OPENAMI_FW_VERSION "\",\"ems_status\":\"unknown\",\"uptime_s\":0,\"ems_config\":0,\"ems_error\":0,\"ems_temp\":0,\"ems_tamper\":0,\"mqtt_connected\":false}";
   if (strcmp(MQTT_USER, "") == 0) {
     //allows for anonymous connection
     mqttclient.connect(getDeviceID(), statusTopic, 0, true, disconnectedPayload); // Attempt to connect
@@ -263,6 +269,14 @@ boolean mqtt_connect()
       }
     }
     Serial.printf("MQTT: SUBSCRIBED TO COMMAND TOPIC: %s\r\n", topic_cmd.c_str());
+
+    if (!mqttclient.subscribe(topic_dtm_lvfeeder_wildcard.c_str())) {
+      Serial.printf("MQTT: FAILED TO SUBSCRIBE TO DTM LVFEEDER TOPIC: %s\r\n", topic_dtm_lvfeeder_wildcard.c_str());
+    } else {
+      Serial.printf("MQTT: SUBSCRIBED TO DTM LVFEEDER TOPIC: %s\r\n", topic_dtm_lvfeeder_wildcard.c_str());
+    }
+    mqtt_publish_state_feeder(false, "");
+
     mqtt_clear_retained_value("status/status");
     mqtt_publish_openami_status("connected");
   } else {
@@ -421,6 +435,14 @@ void mqtt_publish_Meter(int meterId, const PowerData& meterData) {
   JsonDocument jsonDoc;
   jsonDoc["timestamp"] = timestamp;
   jsonDoc["meter_id"] = meterId;
+  // Pre-seed model_id/length in the same order toJson() below writes them -
+  // ArduinoJson updates an existing key's value in place without moving its
+  // position, so toJson()'s own doc["model_id"]/doc["length"] assignments
+  // are harmless no-op rewrites here, and this lets Phase land right after
+  // length on the wire (19 Dec 2026 ask) without duplicating it inside the
+  // shared SunSpecModel11::toJson().
+  jsonDoc["model_id"] = sunSpecData.model_id;
+  jsonDoc["length"] = sunSpecData.length;
   jsonDoc["Phase"] = phaseIndex + 1;
   jsonDoc["phase_label"] = phase_color_label(phaseIndex);
   // Totals, then details, then SSR items - sunSpecData.toJson() writes totals
@@ -486,7 +508,7 @@ void mqtt_publish_openami_status(const char* status) {
   jsonDoc["schema"] = "status_v1";
   jsonDoc["ts"] = now();
   jsonDoc["fw"] = OPENAMI_FW_VERSION;
-  jsonDoc["ems_status"] = 0;
+  jsonDoc["ems_status"] = service_mode_name(service_mode_current());
   jsonDoc["uptime_s"] = millis() / 1000UL;
   jsonDoc["ems_config"] = 0;
   jsonDoc["ems_error"] = 0;
@@ -941,6 +963,52 @@ void mqtt_publish_retained_value(const char* subtopic, const char* payload) {
 #endif
 }
 
+static bool s_feeder_connected = false;
+
+void mqtt_publish_state_feeder(bool connected, const char* feeder_id) {
+    s_feeder_connected = connected;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"state\":\"%s\",\"feeder_id\":\"%s\"}",
+             connected ? "connected" : "disconnected", feeder_id);
+    mqtt_publish_retained_value("state_feeder", buf);
+}
+
+static bool feeder_state_is_connected() { return s_feeder_connected; }
+
+static bool match_dtm_lvfeeder_topic(const char* topic) {
+  static const char* const kRoot = DTM_EMS_TOPIC_ROOT "/";
+  size_t root_len = strlen(kRoot);
+  if (strncmp(topic, kRoot, root_len) != 0) return false;
+  const char* after_root = topic + root_len;
+  const char* slash = strchr(after_root, '/');
+  if (!slash) return false;
+  return strcmp(slash, "/dtmami/lvfeeder") == 0;
+}
+
+static void handle_dtm_lvfeeder_message(const char* payload_json) {
+  JsonDocument doc;
+  if (deserializeJson(doc, payload_json)) {
+    mqtt_publish_state_feeder(false, "");
+    return;
+  }
+
+  const char* feeder_id = doc["feeder_id"] | "";
+  JsonArrayConst tracked = doc["tracked"].as<JsonArrayConst>();
+  for (JsonObjectConst entry : tracked) {
+    const char* node_id = entry["node_id"] | "";
+    if (strcmp(node_id, getDeviceID()) == 0) {
+      if (!feeder_state_is_connected()) {
+        Serial.printf("MQTT: feeder_id matched - this cabinet is now tracked (feeder_id='%s')\n", feeder_id);
+      }
+      mqtt_publish_state_feeder(true, feeder_id);
+      return;
+    }
+  }
+  if (feeder_state_is_connected()) {
+    Serial.println("MQTT: feeder_id no longer matched - this cabinet dropped off the tracked list");
+  }
+  mqtt_publish_state_feeder(false, "");
+}
 
 void mqtt_clear_retained_value(const char* subtopic) {
     char topicBuf[256];
@@ -1007,6 +1075,28 @@ static void cmd_report  (const JsonDocument&) { Serial.printf("matched \"report\
 static void cmd_meter   (const JsonDocument&) { Serial.printf("matched \"meter\"\n");    }
 static void cmd_bms     (const JsonDocument&) { Serial.printf("matched \"bms\"\n");      }
 static void cmd_inverter(const JsonDocument&) { Serial.printf("matched \"inverter\"\n"); }
+
+/**
+ * Broadcast operating-mode status (service_mode.h).
+ *
+ *   {"cmd":"service_mode","mode":"commissioning"}             - hold for 30 min (default)
+ *   {"cmd":"service_mode","mode":"installer_inservice","minutes":90} - hold for 90 min (clamped to 240)
+ *   {"cmd":"service_mode","mode":"lab_test"}
+ *   {"cmd":"service_mode","mode":"in_service"}                - revert immediately
+ */
+static void cmd_service_mode(const JsonDocument& doc) {
+    EmsServiceMode mode = service_mode_from_name(doc["mode"] | "in_service");
+    uint32_t minutes = doc["minutes"] | 30;
+    service_mode_set(mode, minutes);
+    Serial.printf("service_mode cmd: now '%s'\n", service_mode_name(service_mode_current()));
+}
+
+static void cmd_feeder_id(const JsonDocument& doc) {
+    const char* id = doc["value"] | "";
+    ems_env_cache.setFeederId(id);
+    Serial.printf("feeder_id cmd: set to '%s'\n", id);
+    mqtt_publish_EMS_ENV(utc_now());
+}
 
 #ifdef ENABLE_RELAYS
 /**
@@ -1173,6 +1263,8 @@ static const CmdEntry cmd_table[] = {
   { "meter",    cmd_meter    },
   { "bms",      cmd_bms      },
   { "inverter", cmd_inverter },
+  { "service_mode",   cmd_service_mode   },
+  { "feeder_id",      cmd_feeder_id      },
 #ifdef ENABLE_RELAYS
   { "relay",      cmd_relay      },
   { "env_relay",  cmd_env_relay  },
@@ -1183,13 +1275,22 @@ static const CmdEntry cmd_table[] = {
 //
 // We're subscribed to the following topics:
 // <top>/<device_id>/cmd
+// <DTM_EMS_TOPIC_ROOT>/+/dtmami/lvfeeder (topic_dtm_lvfeeder_wildcard)
 //
 //TODO add a few lines where the mqtt_cmd_count stat is incremented
-// 
+//
 void subscriber_callback(char* topic, uint8_t* payload, unsigned int length) {
   //sanity
-  if (length > 254) {
+  if (length > 2048) {
     Serial.printf("MQTT CALLBACK: not handled: payload len overrun:%d\n", length);
+    return;
+  }
+
+  if (match_dtm_lvfeeder_topic(topic)) {
+    char payload_buf[length+1] = {0};
+    strncpy(payload_buf, (char*)payload, length);
+    payload_buf[length] = '\0';
+    handle_dtm_lvfeeder_message(payload_buf);
     return;
   }
 
@@ -1469,9 +1570,27 @@ void loop_mqtt() {
   static unsigned long lastHarmonicsMs = 0;
   static unsigned long lastSsrMs = 0;
   static unsigned long lastStatusMs = 0;
+  static unsigned long lastFeederWaitWarnMs = 0;
+
+  // Self-expiring - run every loop_mqtt() tick (~1s, MQTTPublish_rootrate)
+  // regardless of connection state, so a held service_mode auto-reverts
+  // promptly even while the broker link is down.
+  service_mode_poll();
 
       //mqtt_publish(input);
-      if (mqttclient.connected()) {  
+      if (mqttclient.connected()) {
+      // Own-clock reminder, independent of whether any dtmami/lvfeeder
+      // message has ever arrived (silence looks the same as "not matched
+      // yet" otherwise) - fires at most every 15 min while unmatched.
+      if (!feeder_state_is_connected() && (nowMs - lastFeederWaitWarnMs >= 900000UL)) {
+        lastFeederWaitWarnMs = nowMs;
+        Serial.println("MQTT: still waiting for a matching DTM-EMS feeder_id (state_feeder=disconnected)");
+      }
+      if (service_mode_publish_needed()) {
+        mqtt_publish_openami_status("connected");
+        service_mode_mark_published();
+      }
+
       // TODO not all telemetry has to publish on same loop iteration, different rates of publish , 
       // target requirement is publish on a adaptive meaningful rate is a lean bandwidth on the meshed G3/PLC/Wireless/LORA MAC/PHY future iteration
       auto publish_due = [&](unsigned long& lastMs, int intervalMs) {

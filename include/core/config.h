@@ -12,6 +12,9 @@
 #define MQTT_TOPIC              "openami" // "openami/StreetPoleEMS_<EMSid>"
 //#define MQTT_TOPIC              "nesl"
 #define MQTT_PUBLISH_INTERVAL   30000
+#ifndef DTM_EMS_TOPIC_ROOT
+#define DTM_EMS_TOPIC_ROOT      "nesl_dtmems"
+#endif
 // Street-EMS demo: publish to the shiftr.io public MQTT broker so the node appears live in
 // the public namespace as StreetEMS_<id>. Each node keeps its own WiFi (and may override the
 // broker) in secrets.h; the #ifndef guards below let secrets.h win.
