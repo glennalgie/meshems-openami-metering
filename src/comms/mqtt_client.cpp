@@ -529,10 +529,15 @@ void mqtt_publish_openami_status(const char* status) {
   jsonDoc["wifi"] = wifi_client_connected() ? "up" : "down";
   jsonDoc["wifi_up"] = wifi_client_connected();
   jsonDoc["wifi_ip"] = wifi_client_connected() ? get_wifi_ip() : "";
+  // Adjacent to wifi_ip, same as subpanel_ENV's wifi_ssid (mqtt_publish_EMS_ENV()
+  // below) - the two travel together for diagnosing "connected to the wrong AP"
+  // in the field. This topic (status) didn't carry it before this pass.
+  jsonDoc["wifi_ssid"] = wifi_client_connected() ? get_wifi_ssid() : "";
 #else
   jsonDoc["wifi"] = "down";
   jsonDoc["wifi_up"] = false;
   jsonDoc["wifi_ip"] = "";
+  jsonDoc["wifi_ssid"] = "";
 #endif
 #ifdef ENABLE_ETHERNET
   jsonDoc["eth"] = ethernet_connected() ? "up" : "down";
@@ -994,6 +999,17 @@ static void handle_dtm_lvfeeder_message(const char* payload_json) {
   }
 
   const char* feeder_id = doc["feeder_id"] | "";
+// OPTIONAL INTELLIGENT FEEDER functionality exists with licensed  dtm-ems code stack. 
+// feeder_id bonding from a DTM-EMS added at feeder head end , is only auto-adopted if the street_ems cabinet has no feeder_id 
+// yet (ems_env_cache.feeder_id is empty). 
+// If the cabinet already has a feeder_id, it will not be overwritten by a broadcast from DTM-EMS.
+// only dtm-ems (1 per feeder broadcasts the feeder_id, so this is a one-way adoption from dtm-ems to streetpole ems.
+  if (feeder_id[0] != '\0' && ems_env_cache.feeder_id[0] == '\0') {
+    ems_env_cache.setFeederId(feeder_id);
+    Serial.printf("MQTT: feeder_id auto-adopted from DTM-EMS broadcast: '%s'\n", feeder_id);
+    mqtt_publish_EMS_ENV(utc_now());  
+  }
+
   JsonArrayConst tracked = doc["tracked"].as<JsonArrayConst>();
   for (JsonObjectConst entry : tracked) {
     const char* node_id = entry["node_id"] | "";
