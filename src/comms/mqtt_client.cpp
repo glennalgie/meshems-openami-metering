@@ -964,12 +964,13 @@ void mqtt_publish_retained_value(const char* subtopic, const char* payload) {
 }
 
 static bool s_feeder_connected = false;
+static uint32_t s_feeder_mated_at_ts = 0;  // epoch seconds of the current mating; 0 if not mated
 
 void mqtt_publish_state_feeder(bool connected, const char* feeder_id) {
     s_feeder_connected = connected;
-    char buf[64];
-    snprintf(buf, sizeof(buf), "{\"state\":\"%s\",\"feeder_id\":\"%s\"}",
-             connected ? "connected" : "disconnected", feeder_id);
+    char buf[96];
+    snprintf(buf, sizeof(buf), "{\"state\":\"%s\",\"feeder_id\":\"%s\",\"mated_at\":%lu}",
+             connected ? "connected" : "disconnected", feeder_id, (unsigned long)s_feeder_mated_at_ts);
     mqtt_publish_retained_value("state_feeder", buf);
 }
 
@@ -998,14 +999,16 @@ static void handle_dtm_lvfeeder_message(const char* payload_json) {
     const char* node_id = entry["node_id"] | "";
     if (strcmp(node_id, getDeviceID()) == 0) {
       if (!feeder_state_is_connected()) {
-        Serial.printf("MQTT: feeder_id matched - this cabinet is now tracked (feeder_id='%s')\n", feeder_id);
+        s_feeder_mated_at_ts = now();
+        Serial.printf("MQTT: feeder_id mated: '%s' at %lu\n", feeder_id, (unsigned long)s_feeder_mated_at_ts);
       }
       mqtt_publish_state_feeder(true, feeder_id);
       return;
     }
   }
   if (feeder_state_is_connected()) {
-    Serial.println("MQTT: feeder_id no longer matched - this cabinet dropped off the tracked list");
+    Serial.println("MQTT: feeder_id no longer mated - this cabinet dropped off the tracked list");
+    s_feeder_mated_at_ts = 0;
   }
   mqtt_publish_state_feeder(false, "");
 }
@@ -1580,11 +1583,11 @@ void loop_mqtt() {
       //mqtt_publish(input);
       if (mqttclient.connected()) {
       // Own-clock reminder, independent of whether any dtmami/lvfeeder
-      // message has ever arrived (silence looks the same as "not matched
-      // yet" otherwise) - fires at most every 15 min while unmatched.
+      // message has ever arrived (silence looks the same as "not mated
+      // yet" otherwise) - fires at most every 15 min while unmated.
       if (!feeder_state_is_connected() && (nowMs - lastFeederWaitWarnMs >= 900000UL)) {
         lastFeederWaitWarnMs = nowMs;
-        Serial.println("MQTT: still waiting for a matching DTM-EMS feeder_id (state_feeder=disconnected)");
+        Serial.println("MQTT: still waiting to be mated to a DTM-EMS feeder_id (state_feeder=disconnected)");
       }
       if (service_mode_publish_needed()) {
         mqtt_publish_openami_status("connected");
