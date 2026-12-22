@@ -973,7 +973,7 @@ static uint32_t s_feeder_mated_at_ts = 0;  // epoch seconds of the current matin
 
 void mqtt_publish_lvfeeder(bool connected, const char* feeder_id) {
     s_feeder_connected = connected;
-    const char* state_str = connected ? "connected" : (feeder_id[0] ? "progressing_awaiting_mate" : "disconnected");
+    const char* state_str = connected ? "connected" : (feeder_id[0] ? "progressing_awaiting_host" : "disconnected");
     char buf[96];
     snprintf(buf, sizeof(buf), "{\"state\":\"%s\",\"feeder_id\":\"%s\",\"mated_at\":%lu}",
              state_str, feeder_id, (unsigned long)s_feeder_mated_at_ts);
