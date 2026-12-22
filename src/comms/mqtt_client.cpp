@@ -1591,6 +1591,7 @@ void loop_mqtt() {
   static unsigned long lastSsrMs = 0;
   static unsigned long lastStatusMs = 0;
   static unsigned long lastFeederWaitWarnMs = 0;
+  static unsigned long lastLvfeederHeartbeatMs = 0;
 
   // Self-expiring - run every loop_mqtt() tick (~1s, MQTTPublish_rootrate)
   // regardless of connection state, so a held service_mode auto-reverts
@@ -1605,6 +1606,17 @@ void loop_mqtt() {
       if (!feeder_state_is_connected() && (nowMs - lastFeederWaitWarnMs >= 900000UL)) {
         lastFeederWaitWarnMs = nowMs;
         Serial.println("MQTT: still waiting to be mated to a DTM-EMS feeder_id (lvfeeder=disconnected)");
+      }
+      // Standalone re-announce on our own clock, independent of whether a
+      // dtmami/lvfeeder message has ever arrived - otherwise this cabinet's
+      // lvfeeder only republishes reactively, in response to hearing from
+      // whichever DTM-EMS instance is currently broadcasting. A fresh/backup
+      // DTM-EMS taking over (empty tracked[] roster, RAM-only) has nothing to
+      // key off until this fires at least once. Matches DTM-EMS's own default
+      // opendtm_publish_lvfeeder_interval_ms (300000ms/5min, config.json).
+      if (nowMs - lastLvfeederHeartbeatMs >= 300000UL) {
+        lastLvfeederHeartbeatMs = nowMs;
+        mqtt_publish_lvfeeder(feeder_state_is_connected(), ems_env_cache.feeder_id);
       }
       if (service_mode_publish_needed()) {
         mqtt_publish_openami_status("connected");
