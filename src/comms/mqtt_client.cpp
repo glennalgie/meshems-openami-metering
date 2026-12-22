@@ -169,7 +169,7 @@ void mqtt_publish_retained_value(const char* subtopic, const char* payload);  //
 void mqtt_publish_retained_value(const char* subtopic, const char* payload);
 void mqtt_clear_retained_value(const char* subtopic);
 void mqtt_publish_openami_status(const char* status);
-void mqtt_publish_state_feeder(bool connected, const char* feeder_id);
+void mqtt_publish_lvfeeder(bool connected, const char* feeder_id);
 
 void generateTopics() {
   // Generate device topic: MQTT_TOPIC/device_id/
@@ -275,7 +275,7 @@ boolean mqtt_connect()
     } else {
       Serial.printf("MQTT: SUBSCRIBED TO DTM LVFEEDER TOPIC: %s\r\n", topic_dtm_lvfeeder_wildcard.c_str());
     }
-    mqtt_publish_state_feeder(false, "");
+    mqtt_publish_lvfeeder(false, ems_env_cache.feeder_id);
 
     mqtt_clear_retained_value("status/status");
     mqtt_publish_openami_status("connected");
@@ -971,13 +971,13 @@ void mqtt_publish_retained_value(const char* subtopic, const char* payload) {
 static bool s_feeder_connected = false;
 static uint32_t s_feeder_mated_at_ts = 0;  // epoch seconds of the current mating; 0 if not mated
 
-void mqtt_publish_state_feeder(bool connected, const char* feeder_id) {
+void mqtt_publish_lvfeeder(bool connected, const char* feeder_id) {
     s_feeder_connected = connected;
     const char* state_str = connected ? "connected" : (feeder_id[0] ? "progressing_awaiting_mate" : "disconnected");
     char buf[96];
     snprintf(buf, sizeof(buf), "{\"state\":\"%s\",\"feeder_id\":\"%s\",\"mated_at\":%lu}",
              state_str, feeder_id, (unsigned long)s_feeder_mated_at_ts);
-    mqtt_publish_retained_value("state_feeder", buf);
+    mqtt_publish_retained_value("lvfeeder", buf);
 }
 
 static bool feeder_state_is_connected() { return s_feeder_connected; }
@@ -995,20 +995,20 @@ static bool match_dtm_lvfeeder_topic(const char* topic) {
 static void handle_dtm_lvfeeder_message(const char* payload_json) {
   JsonDocument doc;
   if (deserializeJson(doc, payload_json)) {
-    mqtt_publish_state_feeder(false, "");
+    mqtt_publish_lvfeeder(false, ems_env_cache.feeder_id);
     return;
   }
 
   const char* feeder_id = doc["feeder_id"] | "";
-// OPTIONAL INTELLIGENT FEEDER functionality exists with licensed  dtm-ems code stack. 
-// feeder_id bonding from a DTM-EMS added at feeder head end , is only auto-adopted if the street_ems cabinet has no feeder_id 
-// yet (ems_env_cache.feeder_id is empty). 
+// OPTIONAL INTELLIGENT FEEDER functionality exists with licensed  dtm-ems code stack.
+// feeder_id bonding from a DTM-EMS added at feeder head end , is only auto-adopted if the street_ems cabinet has no feeder_id
+// yet (ems_env_cache.feeder_id is empty).
 // If the cabinet already has a feeder_id, it will not be overwritten by a broadcast from DTM-EMS.
 // only dtm-ems (1 per feeder broadcasts the feeder_id, so this is a one-way adoption from dtm-ems to streetpole ems.
   if (feeder_id[0] != '\0' && ems_env_cache.feeder_id[0] == '\0') {
     ems_env_cache.setFeederId(feeder_id);
     Serial.printf("MQTT: feeder_id auto-adopted from DTM-EMS broadcast: '%s'\n", feeder_id);
-    mqtt_publish_EMS_ENV(utc_now());  
+    mqtt_publish_lvfeeder(false, feeder_id);
   }
 
   JsonArrayConst tracked = doc["tracked"].as<JsonArrayConst>();
@@ -1019,7 +1019,7 @@ static void handle_dtm_lvfeeder_message(const char* payload_json) {
         s_feeder_mated_at_ts = now();
         Serial.printf("MQTT: feeder_id mated: '%s' at %lu\n", feeder_id, (unsigned long)s_feeder_mated_at_ts);
       }
-      mqtt_publish_state_feeder(true, feeder_id);
+      mqtt_publish_lvfeeder(true, feeder_id);
       return;
     }
   }
@@ -1027,7 +1027,7 @@ static void handle_dtm_lvfeeder_message(const char* payload_json) {
     Serial.println("MQTT: feeder_id no longer mated - this cabinet dropped off the tracked list");
     s_feeder_mated_at_ts = 0;
   }
-  mqtt_publish_state_feeder(false, feeder_id);
+  mqtt_publish_lvfeeder(false, feeder_id);
 }
 
 void mqtt_clear_retained_value(const char* subtopic) {
@@ -1115,7 +1115,7 @@ static void cmd_feeder_id(const JsonDocument& doc) {
     const char* id = doc["value"] | "";
     ems_env_cache.setFeederId(id);
     Serial.printf("feeder_id cmd: set to '%s'\n", id);
-    mqtt_publish_EMS_ENV(utc_now());
+    mqtt_publish_lvfeeder(false, id);
 }
 
 #ifdef ENABLE_RELAYS
@@ -1604,7 +1604,7 @@ void loop_mqtt() {
       // yet" otherwise) - fires at most every 15 min while unmated.
       if (!feeder_state_is_connected() && (nowMs - lastFeederWaitWarnMs >= 900000UL)) {
         lastFeederWaitWarnMs = nowMs;
-        Serial.println("MQTT: still waiting to be mated to a DTM-EMS feeder_id (state_feeder=disconnected)");
+        Serial.println("MQTT: still waiting to be mated to a DTM-EMS feeder_id (lvfeeder=disconnected)");
       }
       if (service_mode_publish_needed()) {
         mqtt_publish_openami_status("connected");

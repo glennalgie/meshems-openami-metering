@@ -90,7 +90,6 @@ struct EMS_ENV_Model {
         doc["model_id"] = model_id;
         doc["length"] = length;
         doc["location_text"] = location_text;
-        doc["feeder_id"] = feeder_id;
         doc["latitude_deg"] = latitude_deg;
         doc["longitude_deg"] = longitude_deg;
         doc["altitude_m"] = altitude_m;
