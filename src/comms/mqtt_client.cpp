@@ -970,13 +970,28 @@ void mqtt_publish_retained_value(const char* subtopic, const char* payload) {
 
 static bool s_feeder_connected = false;
 static uint32_t s_feeder_mated_at_ts = 0;  // epoch seconds of the current mating; 0 if not mated
+static uint32_t s_feeder_first_bonded_ts = 0;  // epoch seconds of the first-ever mating to this feeder_id; persists across reconnects, 0 until first mating this boot
+static char s_dtm_node_id[32] = "";
+static char s_dtm_lan_ip[16] = "";
+static float s_dtm_latitude = 0;
+static float s_dtm_longitude = 0;
+static char s_dtm_location_text[32] = "";
 
 void mqtt_publish_lvfeeder(bool connected, const char* feeder_id) {
     s_feeder_connected = connected;
     const char* state_str = connected ? "connected" : (feeder_id[0] ? "progressing_awaiting_host" : "disconnected");
-    char buf[96];
-    snprintf(buf, sizeof(buf), "{\"state\":\"%s\",\"feeder_id\":\"%s\",\"mated_at\":%lu}",
-             state_str, feeder_id, (unsigned long)s_feeder_mated_at_ts);
+    JsonDocument doc;
+    doc["state"] = state_str;
+    doc["feeder_id"] = feeder_id;
+    doc["mated_at"] = s_feeder_mated_at_ts;
+    doc["first_bonded_at"] = s_feeder_first_bonded_ts;
+    doc["dtm_node_id"] = s_dtm_node_id;
+    doc["dtm_lan_ip"] = s_dtm_lan_ip;
+    doc["dtm_latitude"] = s_dtm_latitude;
+    doc["dtm_longitude"] = s_dtm_longitude;
+    doc["dtm_location_text"] = s_dtm_location_text;
+    char buf[320];
+    serializeJson(doc, buf, sizeof(buf));
     mqtt_publish_retained_value("lvfeeder", buf);
 }
 
@@ -1019,6 +1034,17 @@ static void handle_dtm_lvfeeder_message(const char* payload_json) {
         s_feeder_mated_at_ts = now();
         Serial.printf("MQTT: feeder_id mated: '%s' at %lu\n", feeder_id, (unsigned long)s_feeder_mated_at_ts);
       }
+      if (s_feeder_first_bonded_ts == 0) {
+        s_feeder_first_bonded_ts = s_feeder_mated_at_ts;
+      }
+      strncpy(s_dtm_node_id, doc["node_id"] | "", sizeof(s_dtm_node_id) - 1);
+      s_dtm_node_id[sizeof(s_dtm_node_id) - 1] = 0;
+      strncpy(s_dtm_lan_ip, doc["lan_ip"] | "", sizeof(s_dtm_lan_ip) - 1);
+      s_dtm_lan_ip[sizeof(s_dtm_lan_ip) - 1] = 0;
+      s_dtm_latitude = doc["latitude"] | 0.0f;
+      s_dtm_longitude = doc["longitude"] | 0.0f;
+      strncpy(s_dtm_location_text, doc["location_text"] | "", sizeof(s_dtm_location_text) - 1);
+      s_dtm_location_text[sizeof(s_dtm_location_text) - 1] = 0;
       mqtt_publish_lvfeeder(true, feeder_id);
       return;
     }
