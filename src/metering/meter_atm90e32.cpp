@@ -22,6 +22,7 @@
 #include "metering/atm90e32_status.h"
 #include "core/data_model.h"
 #include "core/pins.h"
+#include "core/diagnostic_manager.h"
 
 // --------------------------------------------------------------------------
 // ATM90E32 IC instances — two per board (IC1 = CT1-3, IC2 = CT4-6)
@@ -178,10 +179,19 @@ static bool begin_with_gain_retry(ATM90E32 &ic, const char* icLabel, int board, 
  */
 static bool begin_with_gain_retry_rounds(ATM90E32 &ic, const char* icLabel, int board, int cs,
                                           const Atm90e32IcCalibration* cal, int icIndex) {
+    // Stable per-physical-IC identifier for the diagnostic manager - derived
+    // from icIndex (not icLabel) so the boot-time call and the "final
+    // re-apply after IC2" call for the same IC1 report under the same
+    // source_id, and check_and_repair_runtime_gain()'s later calls collapse
+    // into that same ongoing entry instead of a new one.
+    char sourceId[DIAG_SOURCE_ID_MAX_LEN];
+    snprintf(sourceId, sizeof(sourceId), "atm90e32_b%d_ic%d", icIndex / 2, (icIndex % 2) + 1);
+
     const int kRounds = 2;
     for (int round = 1; round <= kRounds; round++) {
         if (begin_with_gain_retry(ic, icLabel, board, cs, cal)) {
             ic_suspect[icIndex] = false;
+            diag_report(sourceId, false, "GAIN_WRITE_OK", "");
             return true;
         }
         if (round < kRounds) {
@@ -193,6 +203,7 @@ static bool begin_with_gain_retry_rounds(ATM90E32 &ic, const char* icLabel, int 
     ic_suspect[icIndex] = true;
     Serial.printf("circuitsetup_6ch board %d %s: SUSPECT METERING IC - failed to initialize after %d rounds x 3 attempts (%d total) - check this specific chip/CS line's wiring and solder joints\n",
                   board, icLabel, kRounds, kRounds * 3);
+    diag_report(sourceId, true, "GAIN_WRITE_FAILED", "check this IC's CS line wiring/solder joint");
     return false;
 }
 

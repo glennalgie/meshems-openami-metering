@@ -53,6 +53,7 @@
 // ---- Core (always included) -------------------------------------------------
 #include <core/config.h>
 #include <core/data_model.h>
+#include <core/diagnostic_manager.h>
 #include <core/pins.h>
 #include <hw/buttons.h>
 
@@ -246,6 +247,10 @@ void setup() {
     setup_mqtt_client();
 #endif
 
+    // No hardware dependency, no ENABLE_* guard - any subsystem can report
+    // into this (see core/diagnostic_manager.h).
+    setup_diagnostic_manager();
+
     // TODO: setup_powerData_caches() — planned per-topic DTM power caches for
     // the 4-6 OpenAMI subtopics (3-phase totals, per-phase, per-meter, leakage,
     // harmonics, environmental).  Uncomment once the cache structs are defined.
@@ -343,6 +348,11 @@ void loop() {
 #ifdef ENABLE_MODBUS_CLIENT
     loop_modbus_client();
 #endif
+
+    // No registered modules today (see core/diagnostic_manager.h's
+    // diag_register_module()) - a no-op until one exists, cheap enough to
+    // run every loop() iteration unconditionally like loop_buttons() above.
+    poll_diagnostic_manager();
 
     // ==================== MQTT polling loop ====================
 #ifdef ENABLE_MQTT

@@ -16,6 +16,7 @@ int MQTTPublish_circuitsetup_rate = 900000;  // subpanel_circuitsetup: 15 min
 int MQTTPublish_leakage_rate = 900000;       // subpanel_RCMleaks: 15 min heartbeat (publishes sooner on a meaningful change - see leakage_changed() in mqtt_client.cpp)
 int MQTTPublish_harmonics_rate = 900000;     // subpanel_harmonics: 15 min
 int MQTTPublish_ssr_rate = 120000;           // subpanel_ssr: 2 min
+int MQTTPublish_diag_rate = 3600000;         // subpanel_diag: 1 hour fallback (pre-NTP-sync only - synced, it publishes top-of-hour instead, see loop_mqtt())
 int MQTTPoll_rate = 60000;                   // MQTT client loop / keepalive tick
 bool topic_debug = false;                    // successful MQTT topic/payload Serial dumps off by default
 int RelayDefault_warning_grace_ms = 60000;   // warn after 1 minute over threshold

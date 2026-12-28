@@ -105,6 +105,7 @@ last_bandwidth_report_time  time in secs since last report
 #include <core/data_model.h>
 #include <core/config.h>
 #include <core/service_mode.h>
+#include <core/diagnostic_manager.h>
 #include <ArduinoJson.h>
 #ifdef ENABLE_MODBUS_MASTER
   #include <metering/modbus_master.h>
@@ -716,6 +717,44 @@ void mqtt_publish_CircuitSetup(long timestamp) {
   mqtt_publish_json("subpanel_circuitsetup", &jsonDoc);
 }
 
+// Cross-subsystem "suspect hardware" alert (core/diagnostic_manager.h) -
+// one entry per source_id that's reported an active failure, with
+// occurrence_count/active_since so a chronic condition (e.g. one ATM90E32
+// IC that has failed every gain-write retry since boot) reads as one
+// ongoing event instead of a raw counter a human has to reverse-engineer.
+// Published hourly, aligned to the top of the hour (see loop_mqtt()) - not
+// on the same elapsed-ms-since-boot cadence as the other subpanel_* topics.
+void mqtt_publish_HardwareDiag(long timestamp) {
+  const int activeCount = diag_active_count();
+  JsonDocument jsonDoc;
+  jsonDoc["timestamp"] = timestamp;
+  jsonDoc["active_count"] = activeCount;
+  JsonArray sourcesArr = jsonDoc["sources"].to<JsonArray>();
+  // Unconditional, not ENABLE_DEBUG-gated - same reasoning as
+  // meter_atm90e32.cpp's own gain-write logging: a chronic suspect-hardware
+  // condition is operational health, not a debug-only detail, and this is
+  // the one-per-hour summary that should never be silent.
+  Serial.printf("DIAG: hourly hardware diagnostic report - %d active source(s)\n", activeCount);
+  for (int i = 0; i < DIAG_MAX_SOURCES; i++) {
+    const DiagSource* src = diag_get_source(i);
+    if (src == nullptr) continue;
+    JsonObject s = sourcesArr.add<JsonObject>();
+    s["source_id"] = src->source_id;
+    s["active"] = src->active;
+    s["occurrence_count"] = src->occurrence_count;
+    s["active_since"] = src->active_since_epoch;
+    s["last_report"] = src->last_report_epoch;
+    s["code"] = src->last_code;
+    s["recommendation"] = src->recommendation;
+    if (src->active) {
+      Serial.printf("DIAG:   ACTIVE source=%s code=%s occurrences=%lu active_since_epoch=%lu - %s\n",
+                    src->source_id, src->last_code, (unsigned long)src->occurrence_count,
+                    (unsigned long)src->active_since_epoch, src->recommendation);
+    }
+  }
+  mqtt_publish_json("subpanel_diag", &jsonDoc);
+}
+
 void mqtt_publish_SSR(long timestamp) {
   JsonDocument jsonDoc;
   jsonDoc["timestamp"] = timestamp;
@@ -1015,11 +1054,6 @@ static void handle_dtm_lvfeeder_message(const char* payload_json) {
   }
 
   const char* feeder_id = doc["feeder_id"] | "";
-// OPTIONAL INTELLIGENT FEEDER functionality exists with licensed  dtm-ems code stack.
-// feeder_id bonding from a DTM-EMS added at feeder head end , is only auto-adopted if the street_ems cabinet has no feeder_id
-// yet (ems_env_cache.feeder_id is empty).
-// If the cabinet already has a feeder_id, it will not be overwritten by a broadcast from DTM-EMS.
-// only dtm-ems (1 per feeder broadcasts the feeder_id, so this is a one-way adoption from dtm-ems to streetpole ems.
   if (feeder_id[0] != '\0' && ems_env_cache.feeder_id[0] == '\0') {
     ems_env_cache.setFeederId(feeder_id);
     Serial.printf("MQTT: feeder_id auto-adopted from DTM-EMS broadcast: '%s'\n", feeder_id);
@@ -1616,6 +1650,8 @@ void loop_mqtt() {
   static unsigned long lastHarmonicsMs = 0;
   static unsigned long lastSsrMs = 0;
   static unsigned long lastStatusMs = 0;
+  static unsigned long lastDiagMs = 0;
+  static uint32_t lastDiagHourPublished = 0xFFFFFFFF;  // sentinel: never published
   static unsigned long lastFeederWaitWarnMs = 0;
   static unsigned long lastLvfeederHeartbeatMs = 0;
 
@@ -1699,6 +1735,29 @@ void loop_mqtt() {
       #ifdef ENABLE_DEBUG
       Serial.println("Published CircuitSetup meter mapping");
       #endif
+      }
+
+      // Hardware diagnostic alert - top-of-the-hour aligned once NTP has
+      // synced (utc_time_is_valid(), time_utils.h), not just every
+      // MQTTPublish_diag_rate ms from boot - otherwise this would drift to
+      // whatever offset the device happened to boot at (e.g. always firing
+      // at :37) instead of a predictable wall-clock time. Falls back to the
+      // plain interval before sync completes so the alert isn't silently
+      // starved during that window.
+      if (utc_time_is_valid()) {
+        const uint32_t currentHour = utc_now() / 3600;
+        if (currentHour != lastDiagHourPublished) {
+          lastDiagHourPublished = currentHour;
+          mqtt_publish_HardwareDiag(loop_timestamp);
+          #ifdef ENABLE_DEBUG
+          Serial.println("Published hardware diagnostic alert (top of hour)");
+          #endif
+        }
+      } else if (publish_due(lastDiagMs, MQTTPublish_diag_rate)) {
+        mqtt_publish_HardwareDiag(loop_timestamp);
+        #ifdef ENABLE_DEBUG
+        Serial.println("Published hardware diagnostic alert (pre-NTP-sync fallback interval)");
+        #endif
       }
 
 #ifdef ENABLE_RELAYS
