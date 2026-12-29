@@ -6,7 +6,7 @@
         "voltage_transformer_options": "jameco_157041_9v (prior default, 9VAC secondary), myrra_44122 (230V nameplate primary / 9VAC secondary), hahn_bvei382_1189 (selected 17 Dec 2026, bench-calibrated against a reference meter - ugain=13478, 120V L-N) - see ATM90E32_VT_CAL_TABLE in atm90e32_calibration.h for the full list and derivations",
         "current_transformer_options": "sct006_20a, sct013_030_30a, sct013_050_50a, sct010_50a, sct010_80a (prior default), sct013_000_100a, sct013_100 (selected 17 Dec 2026, bench-calibrated against a reference ammeter - igain=24749), sct016_120a, sct024_200a_100ma, sct024_200a_50ma, opct24agl_250a, opct35agl_600a (see ATM90E32_CT_CAL_TABLE in atm90e32_calibration.h for ratings/derivations - the opct* rows are nameplate-ratio estimates, not yet bench-calibrated on this board)",
         "ics": [
-            {"id": "board1_ic1", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},
+            {"id": "board1_ic1", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, 10756]},
             {"id": "board1_ic2", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},
             {"id": "board2_ic1", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},
             {"id": "board2_ic2", "voltage_transformer": "hahn_bvei382_1189", "current_transformer": "sct013_100", "ugain_override": -1, "igain_override": [-1, -1, -1]},

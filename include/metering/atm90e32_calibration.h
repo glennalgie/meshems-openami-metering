@@ -190,7 +190,21 @@ static const Atm90e32VoltageTransformerCal ATM90E32_VT_CAL_TABLE[] = {
     // low/high-wattage S-curve rather than just measurement noise, and why
     // that's being documented as a future feature rather than chased
     // further with more single-point ratio passes right now.
-    { "hahn_bvei382_1189", 120.0f, 12566 },
+    //
+    // Fine-tune pass, 28 Dec 2026, street-ems 3-board stack, true-RMS
+    // reference meter on all 3 phases: with 12566 confirmed active, boards
+    // 1/2/3's IC1 (the real feeder CT per board) read 110.0V/109.9V/109.9V
+    // against a true 115.1V reference on every phase - a per-board spread of
+    // only ~0.1V, small enough to stay a shared-table correction rather than
+    // per-IC "ugain_override" entries (same reasoning as the 18 Dec 2026
+    // pass above). Standard ratio method, applied to the representative
+    // ~109.91V average across all 3 boards:
+    //   new_gain = old_gain * (reference_V / reported_V)
+    //            = 12566 * (115.1 / 109.91) ~= 13159
+    // Per operator instruction, this table value (not a per-IC override) is
+    // now the single source of truth for all 6 ICs / all 18 channels, since
+    // every IC on this board stack shares the same hahn_bvei382_1189 VT.
+    { "hahn_bvei382_1189", 120.0f, 13159 },
 };
 
 // ----------------------------------------------------------------------
@@ -250,7 +264,22 @@ static const Atm90e32CurrentTransformerCal ATM90E32_CT_CAL_TABLE[] = {
     // single-point-to-start pattern dtm-ems used for e.g. its myrra_44122
     // row) - not yet per-phase-verified, but "calibrated": true since this
     // is a real reference-meter ratio derivation, not a nameplate guess.
-    { "sct013_100", 100.0f, 13.0f, 24749, 24749, 24749, 1.0f, true },
+    //
+    // Fine-tune pass, 28 Dec 2026, street-ems 3-board stack, clamp meter on
+    // the 3 real feeder CTs (one per board, CT1/CT2/CT3 - board1/2/3's IC1
+    // channel A): with 24749 confirmed active, readings were 40.12A/39.86A/
+    // 40.12A against a true 44.26A reference on all 3 clamps - a per-CT
+    // spread of only ~0.25A, small enough to stay a shared-table correction
+    // rather than per-IC "igain_override" entries. Standard ratio method,
+    // applied to the representative ~40.03A average across all 3 CTs:
+    //   new_gain = old_gain * (reference_amps / reported_amps)
+    //            = 24749 * (44.26 / 40.03) ~= 27364
+    // Per operator instruction, this table value (not a per-IC override) is
+    // now the single source of truth for all 18 channels - the 14 currently
+    // no-load/unconnected channels get this same igain seeded so they read
+    // correctly the moment a CT is actually plugged into that port, without
+    // needing a config.json edit at commissioning time.
+    { "sct013_100", 100.0f, 13.0f, 27364, 27364, 27364, 1.0f, true },
     // 7: SCT-016 120A/40mA.
     { "sct016_120a", 120.0f, 16.0f, 41787, 41787, 41787, 1.0f, false },
     // 8: SCT-024 200A/100mA.
