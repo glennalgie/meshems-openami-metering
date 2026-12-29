@@ -204,7 +204,24 @@ static const Atm90e32VoltageTransformerCal ATM90E32_VT_CAL_TABLE[] = {
     // Per operator instruction, this table value (not a per-IC override) is
     // now the single source of truth for all 6 ICs / all 18 channels, since
     // every IC on this board stack shares the same hahn_bvei382_1189 VT.
-    { "hahn_bvei382_1189", 120.0f, 13159 },
+    //
+    // Fine-tune pass, 28 Dec 2026, post-reflash recheck: with 13159 confirmed
+    // active, all 3 phase VTs read uniformly 115.2V against the same 115.1V
+    // reference - reading a bit high now, but identically across all 3
+    // phases, so this stays the single shared table value. Standard ratio
+    // method:
+    //   new_gain = old_gain * (reference_V / reported_V)
+    //            = 13159 * (115.1 / 115.2) ~= 13148
+    //
+    // LOCKED IN - bench-calibrated by Glenn Algie, 28 Dec 2026. Final ugain
+    // for all 6 ICs / all 18 channels on this board stack, including board
+    // 1 IC2's suspect/failed chip (data/config.json's "board2_ic2" entry) -
+    // that IC is intentionally left selecting this same hahn_bvei382_1189
+    // row rather than some separate/zeroed calibration, so it's already
+    // correctly calibrated the moment its wiring/solder fault is physically
+    // fixed and it starts reading real values again. No further voltage
+    // tuning pending.
+    { "hahn_bvei382_1189", 120.0f, 13148 },
 };
 
 // ----------------------------------------------------------------------
@@ -279,7 +296,38 @@ static const Atm90e32CurrentTransformerCal ATM90E32_CT_CAL_TABLE[] = {
     // no-load/unconnected channels get this same igain seeded so they read
     // correctly the moment a CT is actually plugged into that port, without
     // needing a config.json edit at commissioning time.
-    { "sct013_100", 100.0f, 13.0f, 27364, 27364, 27364, 1.0f, true },
+    //
+    // Fine-tune pass, 28 Dec 2026, same 3 feeder CTs (CT0/CT6/CT12 - board
+    // 0/1/2's IC1 channel A): with 27364 confirmed active, serial monitor
+    // reported ~40.5A against a true 45.5A reference on all 3 clamps.
+    // Standard ratio method:
+    //   new_gain = old_gain * (reference_amps / reported_amps)
+    //            = 27364 * (45.5 / 40.5) ~= 30742
+    // Still the single shared table value for all 18 channels, same
+    // reasoning as the 27364 pass above.
+    //
+    // Fine-tune pass, 28 Dec 2026, post-reflash recheck, same 3 feeder CTs
+    // (CT0/CT6/CT12): with 30742 confirmed active, serial monitor reported
+    // 49.82A/49.50A/49.83A (avg ~49.72A) against a true 44.75A reference on
+    // all 3 clamps - the 45.5A target from the prior pass overshot. Standard
+    // ratio method, applied to the representative ~49.72A average:
+    //   new_gain = old_gain * (reference_amps / reported_amps)
+    //            = 30742 * (44.75 / 49.72) ~= 27671
+    // Still the single shared table value for all 18 channels, per operator
+    // instruction to keep every CT group on this one formula.
+    //
+    // LOCKED IN - bench-calibrated by Glenn Algie, 28 Dec 2026. Final igainA/
+    // B/C for all 18 channels, including the 14 currently no-load/
+    // unconnected ports and board 1 IC2's suspect/failed chip ("board2_ic2"
+    // in data/config.json) - same reasoning as the VT lock-in above
+    // (ATM90E32_VT_CAL_TABLE's hahn_bvei382_1189 row): that IC keeps this
+    // same sct013_100 selection rather than a separate calibration, so it's
+    // already correct once its hardware fault is physically fixed. CT3
+    // (board1_ic1 channel C, the neutral-balance CT - data/config.json's
+    // igain_override: 10756) is the one deliberate exception, since it's a
+    // different measured circuit, not a different CT model. No further
+    // current tuning pending for the 3 real feeder CTs.
+    { "sct013_100", 100.0f, 13.0f, 27671, 27671, 27671, 1.0f, true },
     // 7: SCT-016 120A/40mA.
     { "sct016_120a", 120.0f, 16.0f, 41787, 41787, 41787, 1.0f, false },
     // 8: SCT-024 200A/100mA.
